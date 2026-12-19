@@ -1,3 +1,22 @@
+// tests/test_golden_sil.cpp
+//
+// Part 4: run the CPU golden reference on a capture produced by the geographic SIL
+// simulation and compare each station's measured angle of arrival to the geometric
+// expectation, sin(theta) = cos(bearing - baseline_azimuth) at zero elevation.
+//
+// Generate the capture with the same --lat/--lon/--angle/--center/--fs, and with
+// --no-horizon (or --no-attenuation) so every in-band station is actually present:
+//
+//   geo_sil --lat 41.8746 --lon -87.6301 --angle 37.5 --file <any readable file>
+//           --stations data/chicago_fm_station_metadata_erp.csv --no-horizon
+//           --output output/geographic_sil_capture.iq
+//
+//   test_golden_sil data/chicago_fm_station_metadata_erp.csv
+//                   output/geographic_sil_capture.iq
+//                   41.8746 -87.6301 95.5 12.5 37.5 [tolerance_deg=0.5]
+//
+// Do not pass --aoa-only to the simulation: this test loads every station in the CSV.
+// Exit status: 0 if every tested station is within tolerance, 1 otherwise.
 
 #include "golden.h"
 #include "iq_file_reader.h"
@@ -11,6 +30,7 @@
 #include <iomanip>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace {
@@ -18,7 +38,9 @@ constexpr double PI = 3.14159265358979323846;
 constexpr std::size_t FFT_SIZE = 65536;
 
 // Isolate one station from a two-channel capture.
-// The station is first shifted to baseband, then filtered in the frequency domain.
+// The segment is Hann-windowed (identically on both channels, so the inter-channel
+// phase is preserved) to suppress leakage from much stronger stations, then the
+// station is shifted to baseband and filtered in the frequency domain.
 TwoChannelIq isolate_station(
     const TwoChannelIq& input,
     double frequency_offset_hz,
@@ -36,17 +58,21 @@ TwoChannelIq isolate_station(
     output.ch1.resize(FFT_SIZE);
     output.ch2.resize(FFT_SIZE);
 
-    // Mix the desired station down to baseband.
+    // Window, then mix the desired station down to baseband.
     for (std::size_t n = 0; n < FFT_SIZE; ++n) {
-        double phase = -2.0 * PI * frequency_offset_hz *
-                       static_cast<double>(n) / sample_rate_hz;
+        const double phase = -2.0 * PI * frequency_offset_hz *
+                             static_cast<double>(n) / sample_rate_hz;
 
-        std::complex<float> oscillator(
+        const std::complex<float> oscillator(
             static_cast<float>(std::cos(phase)),
             static_cast<float>(std::sin(phase)));
 
-        output.ch1[n] = input.ch1[n] * oscillator;
-        output.ch2[n] = input.ch2[n] * oscillator;
+        const float hann = 0.5f - 0.5f * static_cast<float>(
+            std::cos(2.0 * PI * static_cast<double>(n) /
+                     static_cast<double>(FFT_SIZE)));
+
+        output.ch1[n] = input.ch1[n] * oscillator * hann;
+        output.ch2[n] = input.ch2[n] * oscillator * hann;
     }
 
     // Transform both channels.
@@ -109,10 +135,11 @@ double wrap_degrees(double degrees) {
 }
 
 int main(int argc, char* argv[]) {
-    if (argc != 8) {
+    if (argc != 8 && argc != 9) {
         std::cerr
             << "Usage: test_golden_sil <stations.csv> <iq_file> "
-            << "<lat> <lon> <center_MHz> <sample_rate_MHz> <baseline_angle_deg>\n";
+            << "<lat> <lon> <center_MHz> <sample_rate_MHz> <baseline_angle_deg> "
+            << "[tolerance_deg=0.5]\n";
         return 1;
     }
 
@@ -125,6 +152,7 @@ int main(int argc, char* argv[]) {
         const double center_hz = std::stod(argv[5]) * 1e6;
         const double sample_rate_hz = std::stod(argv[6]) * 1e6;
         const double baseline_angle_deg = std::stod(argv[7]);
+        const double tolerance_deg = (argc == 9) ? std::stod(argv[8]) : 0.5;
 
         std::cout << "Reading IQ capture...\n";
         TwoChannelIq capture = read_float32_two_channel(iq_path);
@@ -139,7 +167,8 @@ int main(int argc, char* argv[]) {
         const auto waves =
             make_radio_waves(loaded.stations, latitude, longitude);
 
-        std::cout << "\nRunning CPU golden reference...\n\n";
+        std::cout << "\nRunning CPU golden reference (tolerance "
+                  << tolerance_deg << " deg)...\n\n";
 
         std::cout << std::left
                   << std::setw(12) << "CALLSIGN"
@@ -148,11 +177,14 @@ int main(int argc, char* argv[]) {
                   << std::setw(14) << "theta deg"
                   << std::setw(14) << "expected"
                   << std::setw(14) << "error deg"
+                  << std::setw(6) << "OK?"
                   << '\n';
 
-        std::cout << std::string(80, '-') << '\n';
+        std::cout << std::string(86, '-') << '\n';
 
         int tested = 0;
+        int failed = 0;
+        double max_error_deg = 0.0;
 
         for (const auto& wave : waves) {
             const double offset_hz = wave.freq_hz - center_hz;
@@ -184,6 +216,13 @@ int main(int argc, char* argv[]) {
             const double error_deg =
                 wrap_degrees(measured_theta_deg - expected_theta_deg);
 
+            // A NaN theta (|asin argument| > 1) must count as a failure.
+            const bool ok = std::isfinite(error_deg) && std::abs(error_deg) <= tolerance_deg;
+            if (!ok) ++failed;
+            if (std::isfinite(error_deg)) {
+                max_error_deg = std::max(max_error_deg, std::abs(error_deg));
+            }
+
             std::cout << std::left
                       << std::setw(12) << wave.callsign
                       << std::setw(12) << std::fixed
@@ -194,17 +233,29 @@ int main(int argc, char* argv[]) {
                       << measured_theta_deg
                       << std::setw(14) << expected_theta_deg
                       << std::setw(14) << error_deg
+                      << std::setw(6) << (ok ? "ok" : "FAIL")
                       << '\n';
 
             ++tested;
         }
 
-        std::cout << "\nTested " << tested << " stations.\n";
+        std::cout << "\nTested " << tested << " stations, " << failed
+                  << " outside " << tolerance_deg << " deg, max error "
+                  << std::setprecision(4) << max_error_deg << " deg.\n";
 
         if (tested == 0) {
             std::cerr << "No stations were within the capture bandwidth.\n";
             return 1;
         }
+
+        if (failed > 0) {
+            std::cout << "FAILED\n";
+            std::cout << "(If failures are stations missing from the capture, "
+                         "regenerate it with --no-horizon.)\n";
+            return 1;
+        }
+
+        std::cout << "PASS\n";
 
     } catch (const std::exception& e) {
         std::cerr << "ERROR: " << e.what() << '\n';

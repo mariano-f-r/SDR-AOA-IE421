@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
+#include <random>
 #include <stdexcept>
 
 namespace {
@@ -14,6 +16,12 @@ double wrap_pi(double x) {  // -> [-pi, pi)
     x = std::fmod(x + kPi, 2.0 * kPi);
     if (x < 0.0) x += 2.0 * kPi;
     return x - kPi;
+}
+
+std::string fmt1(double v) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.1f", v);
+    return buf;
 }
 
 }  // namespace
@@ -44,16 +52,20 @@ SilResult run_sil_receiver(const std::vector<RadioWave>& waves,
     SilResult res;
     const std::size_t ns = static_cast<std::size_t>(std::llround(cfg.duration_s * cfg.fs_hz));
     if (ns == 0) throw std::invalid_argument("capture has zero samples");
-    if (planes.empty()) {
-        res.rx0.assign(ns, {}); res.rx1.assign(ns, {});
-        return res;
-    }
 
-    const double R = planes.front().radius_m;
-    res.sphere_radius_m = cfg.sphere_radius_m > 0.0 ? cfg.sphere_radius_m
-                                                    : default_sphere_radius_m(R, nrays);
-    if (res.sphere_radius_m < cfg.spacing_m) {
-        res.warnings.push_back("reception sphere radius is smaller than the antenna spacing");
+    const PropagationConfig& prop = cfg.propagation;
+    const bool atten = prop.enabled;
+    const double kNaN = std::nan("");
+    const double noise_w = atten ? thermal_noise_power_w(cfg.fs_hz, prop) : 0.0;
+    res.noise_power_dbm = atten ? 10.0 * std::log10(noise_w * 1000.0) : kNaN;
+
+    if (!planes.empty()) {
+        const double R = planes.front().radius_m;
+        res.sphere_radius_m = cfg.sphere_radius_m > 0.0 ? cfg.sphere_radius_m
+                                                        : default_sphere_radius_m(R, nrays);
+        if (res.sphere_radius_m < cfg.spacing_m) {
+            res.warnings.push_back("reception sphere radius is smaller than the antenna spacing");
+        }
     }
 
     // Array geometry: baseline unit vector from compass azimuth (0 = north, +90 = east).
@@ -63,6 +75,7 @@ SilResult run_sil_receiver(const std::vector<RadioWave>& waves,
 
     std::vector<std::complex<double>> acc0(ns), acc1(ns);
     int station_idx = 0;
+    long n_assumed_height = 0;
 
     for (const PlaneWave& plane : planes) {
         const RadioWave& w = waves.at(plane.wave_index);
@@ -71,6 +84,18 @@ SilResult run_sil_receiver(const std::vector<RadioWave>& waves,
         if (std::fabs(df) + cfg.band_margin_hz > 0.5 * cfg.fs_hz) {
             res.dropped.push_back(w.callsign + ": outside the capture band (would alias)");
             continue;
+        }
+
+        // Part 5: link budget and radio horizon.
+        LinkBudget budget;
+        if (atten) {
+            budget = compute_link_budget(w, prop);
+            if (budget.tx_height_assumed) ++n_assumed_height;
+            if (prop.apply_horizon && budget.beyond_horizon) {
+                res.dropped.push_back(w.callsign + ": beyond the radio horizon (" + fmt1(w.distance_m / 1000.0) +
+                                      " km > " + fmt1(budget.horizon_m / 1000.0) + " km)");
+                continue;
+            }
         }
 
         // Trace: which rays reach the reception sphere?
@@ -87,7 +112,8 @@ SilResult run_sil_receiver(const std::vector<RadioWave>& waves,
         // between rays (ns) are negligible against the audio rate, so the waveform is shared
         // and only the complex coefficient differs per antenna. Reflections with long delays
         // will need per-ray delayed waveforms.
-        const double amp = std::sqrt(w.erp_w) / static_cast<double>(hits.size());  // placeholder until part 5
+        const double station_power_w = atten ? budget.rx_power_w : w.erp_w;  // part 3 fallback: amplitude = sqrt(ERP)
+        const double amp = std::sqrt(station_power_w) / static_cast<double>(hits.size());
         std::complex<double> c[2] = {0.0, 0.0};
         for (std::size_t h : hits) {
             const Ray& ray = rays[h];
@@ -121,8 +147,28 @@ SilResult run_sil_receiver(const std::vector<RadioWave>& waves,
         const double proj = std::max(-1.0, std::min(1.0, dot(baseline, plane.to_source)));
         rep.expected_dphi_rad = wrap_pi(2.0 * kPi * cfg.spacing_m * proj / w.wavelength_m);
         rep.expected_theta_deg = std::asin(proj) * 180.0 / kPi;
+        rep.rx_power_dbm = atten ? budget.rx_power_dbm : kNaN;
+        rep.fspl_db = atten ? budget.fspl_db : kNaN;
+        rep.snr_db = atten ? 10.0 * std::log10(budget.rx_power_w / noise_w) : kNaN;
+        rep.beyond_horizon = atten && budget.beyond_horizon;
         res.stations.push_back(rep);
         ++station_idx;
+    }
+
+    if (n_assumed_height > 0) {
+        res.warnings.push_back(std::to_string(n_assumed_height) + " station(s) had no HAAT; assumed " +
+                               fmt1(prop.default_tx_height_m) + " m for the radio horizon");
+    }
+
+    // Receiver noise: independent complex Gaussian per antenna, variance = noise power in fs.
+    if (atten && prop.add_noise && noise_w > 0.0) {
+        std::mt19937_64 rng(prop.seed);
+        std::normal_distribution<double> nd(0.0, std::sqrt(noise_w / 2.0));
+        for (std::size_t n = 0; n < ns; ++n) {
+            const double a = nd(rng), b = nd(rng), c2 = nd(rng), d = nd(rng);
+            acc0[n] += std::complex<double>(a, b);
+            acc1[n] += std::complex<double>(c2, d);
+        }
     }
 
     double sumsq = 0.0;

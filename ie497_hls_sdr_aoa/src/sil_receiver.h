@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "plane_waves.h"
+#include "propagation.h"
 
 struct SilConfig {
     double center_hz = 95.5e6;          // SDR center frequency
@@ -32,6 +33,7 @@ struct SilConfig {
     double band_margin_hz = 100e3;      // keep |f - center| + margin <= fs/2, else drop (would alias)
     double sphere_radius_m = 0.0;       // reception sphere; 0 => Seidel & Rappaport default
     double target_rms = 0.1;            // output scaled so total RMS (I and Q, both channels) = this
+    PropagationConfig propagation;      // part 5: free-space loss, radio horizon, noise floor
 };
 
 struct SilStationReport {
@@ -42,6 +44,11 @@ struct SilStationReport {
     long n_hit = 0;                     // rays that hit the reception sphere
     double expected_dphi_rad = 0.0;     // wrapped to [-pi, pi)
     double expected_theta_deg = 0.0;    // asin(cos(beta - alpha) * cos(el))
+    // Part 5 link budget (NaN when propagation is disabled)
+    double rx_power_dbm = 0.0;          // at the antenna terminals
+    double fspl_db = 0.0;
+    double snr_db = 0.0;                // station power over receiver noise in the full fs bandwidth
+    bool beyond_horizon = false;        // only true if the horizon check is off
 };
 
 struct SilResult {
@@ -50,6 +57,7 @@ struct SilResult {
     std::vector<std::string> dropped;         // "CALLSIGN: reason"
     std::vector<std::string> warnings;
     double sphere_radius_m = 0.0;
+    double noise_power_dbm = 0.0;             // per channel, full fs bandwidth (NaN if propagation disabled)
     double scale = 1.0;                       // factor applied to reach target_rms
 };
 

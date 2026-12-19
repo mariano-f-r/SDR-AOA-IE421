@@ -102,6 +102,7 @@ add_executable(geographic_sil_simulation
     src/fm_stations.cpp
     src/plane_waves.cpp
     src/sil_receiver.cpp
+    src/propagation.cpp
 )
 target_include_directories(geographic_sil_simulation PRIVATE src hls)
 

@@ -1,9 +1,16 @@
 // geographic_sil_simulation.cpp
 //
-// Software-in-the-loop (SIL) simulation configuration runner.
+// Software-in-the-loop (SIL) simulation runner.
 //
-// The simulation is configured by a receiver's geographic position and the angle
-// of an incoming signal relative to true north.
+// The simulation is configured by a receiver's geographic position and the compass
+// azimuth of the two-antenna array's baseline (rx0 -> rx1). Each FM station's bearing
+// and distance come from its transmitter location, so the incoming-signal angles follow
+// from geography.
+//
+//   Part 1: parse FM stations (fm_stations.*)
+//   Part 2: plane waves at the edge of the simulation radius (plane_waves.*)
+//   Part 3: trace rays to the reception sphere, synthesize two-antenna IQ (sil_receiver.*)
+//   Part 5: free-space attenuation, radio horizon, receiver noise (propagation.*)
 
 #include <cmath>
 #include <cstdlib>
@@ -16,6 +23,7 @@
 #include <vector>
 #include "fm_stations.h"
 #include "plane_waves.h"
+#include "propagation.h"
 #include "sil_receiver.h"
 
 namespace {
@@ -27,11 +35,11 @@ constexpr double kLonMax = 180.0;
 constexpr double kAngleMin = -180.0;
 constexpr double kAngleMax = 180.0;
 
-// A receiver's position and the incoming-signal angle at that receiver.
+// A receiver's position and the array orientation at that receiver.
 struct ReceiverConfig {
     double lat;
     double lon;
-    double angle_deg_north;  // angle of the incoming signal relative to true north
+    double angle_deg_north;  // array baseline azimuth (rx0 -> rx1), degrees from true north
 
     // Throws std::invalid_argument if any field is out of range or non-finite.
     ReceiverConfig(double lat, double lon, double angle_deg_north)
@@ -56,12 +64,13 @@ struct ReceiverConfig {
 };
 
 void print_help(const char* prog) {
-    std::cout << "Usage: " << prog << " --lat <deg> --lon <deg> --angle <deg> --file <path>\n"
+    std::cout << "Usage: " << prog
+              << " --lat <deg> --lon <deg> --angle <deg> --stations <path> --file <path>\n"
               << "  --lat <deg>    Receiver latitude (WGS84), [" << kLatMin << ", "
               << kLatMax << "].\n"
               << "  --lon <deg>    Receiver longitude (WGS84), [" << kLonMin << ", "
               << kLonMax << "].\n"
-              << "  --angle <deg>  Incoming-signal angle relative to true north, ["
+              << "  --angle <deg>  Array baseline azimuth (rx0 -> rx1) relative to true north, ["
               << kAngleMin << ", " << kAngleMax << "].\n"
               << "  --file <path>  Path to an accessible input file.\n"
               << "  --radius <m>   Simulation radius in meters (default 1000).\n"
@@ -70,11 +79,18 @@ void print_help(const char* prog) {
               << "  --aoa-only         Keep only stations with use_for_aoa == YES.\n"
               << "  --list-waves       Print the per-station wave table as CSV.\n"
               << "  --list-planes      Print each station's plane-wave placement.\n"
-              << "  --output <path>   Output interleaved two-channel IQ file.\n"
-              << "  --duration <s>    IQ capture duration (default 0.1).\n"
-              << "  --fs <hz>         Complex sample rate (default 12.5 MHz).\n"
-              << "  --center <hz>     SDR center frequency (default 95.5 MHz).\n"
-              << "  --spacing <m>     Antenna spacing (default 0.8318).\n"
+              << "  --output <path>    Output interleaved two-channel IQ file.\n"
+              << "  --duration <s>     IQ capture duration (default 0.1).\n"
+              << "  --fs <hz>          Complex sample rate (default 12.5 MHz).\n"
+              << "  --center <hz>      SDR center frequency (default 95.5 MHz).\n"
+              << "  --spacing <m>      Antenna spacing (default 0.8318).\n"
+              << "Propagation (part 5):\n"
+              << "  --no-attenuation   Disable free-space loss, horizon and noise (amplitude = sqrt(ERP)).\n"
+              << "  --no-horizon       Keep stations beyond the radio horizon (free-space loss only).\n"
+              << "  --nf-db <dB>       Receiver noise figure (default 6).\n"
+              << "  --ext-noise-db <dB>  External noise above kT0 (default 0).\n"
+              << "  --rx-height <m>    Receive antenna height (default 10).\n"
+              << "  --seed <n>         Noise RNG seed, positive integer (default 1).\n"
               << "  --help         Show this help.\n";
 }
 
@@ -119,7 +135,8 @@ std::filesystem::path get_readable_file(const char* arg, const char* flag) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    bool have_lat = false, have_lon = false, have_angle = false, have_file = false, have_stations = false, aoa_only = false, list_waves = false, list_planes = false;
+    bool have_lat = false, have_lon = false, have_angle = false, have_file = false,
+         have_stations = false, aoa_only = false, list_waves = false, list_planes = false;
     double lat = 0.0, lon = 0.0, angle = 0.0;
     std::filesystem::path file_path;
     std::filesystem::path stations_path;
@@ -133,15 +150,20 @@ int main(int argc, char** argv) {
     double center_hz = 95.5e6;
     double spacing_m = 0.8318;
 
+    PropagationConfig prop;   // part 5 defaults
+
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--help") {
             print_help(argv[0]);
             return 0;
         }
-        if (arg == "--aoa-only")   { aoa_only = true;   continue; }
-        if (arg == "--list-planes")   { list_planes = true;   continue; }
-        if (arg == "--list-waves") { list_waves = true; continue; }
+        // Flags that take no value.
+        if (arg == "--aoa-only")       { aoa_only = true;             continue; }
+        if (arg == "--no-attenuation") { prop.enabled = false;        continue; }
+        if (arg == "--no-horizon")     { prop.apply_horizon = false;  continue; }
+        if (arg == "--list-planes")    { list_planes = true;          continue; }
+        if (arg == "--list-waves")     { list_waves = true;           continue; }
         if (i + 1 >= argc) {
             std::cerr << arg << " requires an argument.\n";
             print_help(argv[0]);
@@ -189,7 +211,17 @@ int main(int argc, char** argv) {
             } else if (arg == "--spacing") {
                 spacing_m = parse_required_double(value, "--spacing");
                 if (spacing_m <= 0.0)
-                    throw std::invalid_argument("--spacing must be positive"); 
+                    throw std::invalid_argument("--spacing must be positive");
+            } else if (arg == "--nf-db") {
+                prop.noise_figure_db = parse_required_double(value, "--nf-db");
+            } else if (arg == "--ext-noise-db") {
+                prop.external_noise_db = parse_required_double(value, "--ext-noise-db");
+            } else if (arg == "--rx-height") {
+                prop.rx_height_m = parse_required_double(value, "--rx-height");
+                if (prop.rx_height_m < 0.0)
+                    throw std::invalid_argument("--rx-height must be >= 0");
+            } else if (arg == "--seed") {
+                prop.seed = static_cast<unsigned>(parse_positive_int(value, "--seed"));
             } else {
                 std::cerr << "Unknown arg: " << arg << "\n";
                 print_help(argv[0]);
@@ -217,14 +249,17 @@ int main(int argc, char** argv) {
 
     std::cout << "Geographic SIL simulation\n"
               << "  position: " << config->lat << " deg lat, " << config->lon << " deg lon\n"
-              << "  angle   : " << config->angle_deg_north << " deg relative to true north\n"
+              << "  angle   : " << config->angle_deg_north
+              << " deg array baseline azimuth (rx0 -> rx1, from true north)\n"
               << "  file    : " << file_path << "\n"
               << "  radius  : " << radius << " m\n"
               << "  nrays   : " << nrays << "\n";
 
 
-    //part 2
-    
+    // ---------------------------------------------------------
+    // PARTS 1-2: stations and plane waves
+    // ---------------------------------------------------------
+
     StationLoadOptions load_opts;
     load_opts.only_use_for_aoa = aoa_only;
     StationLoadResult loaded;
@@ -271,12 +306,12 @@ int main(int argc, char** argv) {
     }
 
 
-
-        // ---------------------------------------------------------
-    // PART 3: Ray tracing and two-antenna IQ synthesis
+    // ---------------------------------------------------------
+    // PARTS 3 + 5: ray tracing, link budget, and two-antenna IQ synthesis
     // ---------------------------------------------------------
 
-    std::cout << "\nRunning Part 3: SIL receiver simulation\n";
+    std::cout << "\nRunning SIL receiver simulation ("
+              << (prop.enabled ? "with attenuation and noise" : "no attenuation") << ")\n";
 
     SilConfig sil_cfg;
 
@@ -292,6 +327,9 @@ int main(int argc, char** argv) {
     // Receiver configuration
     // sphere_radius_m = 0 uses the Seidel & Rappaport default.
     sil_cfg.sphere_radius_m = 0.0;
+
+    // Part 5: free-space loss, radio horizon, receiver noise.
+    sil_cfg.propagation = prop;
 
     try {
         const SilResult result =
@@ -310,6 +348,12 @@ int main(int argc, char** argv) {
         std::cout << "  IQ samples: "
                   << result.rx0.size() << "\n";
 
+        if (prop.enabled) {
+            std::cout << "  noise floor: " << std::fixed << std::setprecision(2)
+                      << result.noise_power_dbm << " dBm per channel in "
+                      << fs_hz / 1e6 << " MHz" << std::defaultfloat << "\n";
+        }
+
         std::cout << "  output scale: "
                   << result.scale << "\n";
 
@@ -318,22 +362,31 @@ int main(int argc, char** argv) {
 
         std::cout << std::fixed << std::setprecision(3);
 
-        std::cout << "CALLSIGN"
-                  << "  FREQ(MHz)"
-                  << "  BEARING"
-                  << "  HITS"
-                  << "  EXPECTED_DPHI"
-                  << "  EXPECTED_THETA\n";
+        std::cout << std::setw(8) << "CALLSIGN"
+                  << std::setw(11) << "FREQ(MHz)"
+                  << std::setw(10) << "BEARING"
+                  << std::setw(6) << "HITS";
+        if (prop.enabled) {
+            std::cout << std::setw(10) << "RX_DBM"
+                      << std::setw(9) << "SNR_DB";
+        }
+        std::cout << std::setw(15) << "EXPECTED_DPHI"
+                  << std::setw(16) << "EXPECTED_THETA\n";
 
         for (const auto& station : result.stations) {
             std::cout << std::setw(8) << station.callsign
-                      << std::setw(12) << station.freq_mhz
+                      << std::setw(11) << station.freq_mhz
                       << std::setw(10) << station.bearing_deg
-                      << std::setw(7) << station.n_hit
-                      << std::setw(16) << station.expected_dphi_rad
+                      << std::setw(6) << station.n_hit;
+            if (prop.enabled) {
+                std::cout << std::setw(10) << station.rx_power_dbm
+                          << std::setw(9) << station.snr_db;
+            }
+            std::cout << std::setw(15) << station.expected_dphi_rad
                       << std::setw(16) << station.expected_theta_deg
                       << '\n';
         }
+        std::cout << std::defaultfloat;
 
         // Print dropped stations.
         if (!result.dropped.empty()) {
@@ -367,7 +420,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // NOTE TO AGENTS: Please let Agastya know to read these comments:
+
     // First, get parsing of FM radio stations working. You will need to know location, and the initial power these waves are broadcast with.
     // Second, use the radius of simulation to set up plane waves (an assumption) at the edge of the radius, coming from each radio station.
     // Third, use ray tracing to trace the paths of these waves to see if they hit with the reception sphere (see Seidel and Rappaport to determine sizing). if they do, then simulate the waves arriving and hitting the array of antenna (this will require summing each ray's IQ data per antenna).
@@ -378,6 +431,13 @@ int main(int argc, char** argv) {
     // later: building reflection, diffraction, knife edge diffraction/attenuation
     //
     // Each wave (ray), will have a waveform (bogus data), which we can make by getting audio and setting it up as a short FM sample data, a power, and a center frequency associated with the station the ray is sent from, as well as a direction and position needed for ray tracing. As should be obvious, each ray travels at the speed of light. If you recall correctly, phase advances by 2pi * distance / lambda (which is the wavelength).
+
+
+    // for testing up and including part 5: 
+    // g++ -std=c++17 -Wall -Wextra -O2 -Isrc -Ihls tests/test_golden_sil.cpp src/golden.cpp src/fft.cpp src/math_utils.cpp src/iq_file_reader.cpp src/fm_stations.cpp -o build/test_golden_sil
+    //.\build\test_golden_sil.exe data\chicago_fm_station_metadata_erp.csv output\geographic_sil_capture.iq 41.8746 -87.6301 95.5 12.5 37.5
+
+
 
     return 0;
 }
