@@ -11,6 +11,7 @@
 //   Part 2: plane waves at the edge of the simulation radius (plane_waves.*)
 //   Part 3: trace rays to the reception sphere, synthesize two-antenna IQ (sil_receiver.*)
 //   Part 5: free-space attenuation, radio horizon, receiver noise (propagation.*)
+//   Part 6: optional Longley-Rice path loss (longley_rice.*; NTIA ITM in third_party/itm)
 
 #include <cmath>
 #include <cstdlib>
@@ -91,6 +92,10 @@ void print_help(const char* prog) {
               << "  --ext-noise-db <dB>  External noise above kT0 (default 0).\n"
               << "  --rx-height <m>    Receive antenna height (default 10).\n"
               << "  --seed <n>         Noise RNG seed, positive integer (default 1).\n"
+              << "Longley-Rice (part 6):\n"
+              << "  --longley-rice     Use Longley-Rice (ITM area mode) path loss instead of free space.\n"
+              << "                     Paths under 1 km fall back to free space; the horizon cutoff is not applied.\n"
+              << "  --terrain-dh <m>   Terrain irregularity (0 flat, 30 plains (default), 90 hills, 200 mountains).\n"
               << "  --help         Show this help.\n";
 }
 
@@ -132,6 +137,17 @@ std::filesystem::path get_readable_file(const char* arg, const char* flag) {
     return canonical;
 }
 
+// Short label for the propagation mode of a station (part 5/6).
+const char* mode_label(const SilStationReport& s) {
+    if (s.itm_fallback) return "FS*";
+    switch (s.propagation_mode) {
+        case 1: return "LOS";
+        case 2: return "DIF";
+        case 3: return "TRP";
+        default: return "FS";
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -162,6 +178,7 @@ int main(int argc, char** argv) {
         if (arg == "--aoa-only")       { aoa_only = true;             continue; }
         if (arg == "--no-attenuation") { prop.enabled = false;        continue; }
         if (arg == "--no-horizon")     { prop.apply_horizon = false;  continue; }
+        if (arg == "--longley-rice")   { prop.model = PathLossModel::LongleyRice; continue; }
         if (arg == "--list-planes")    { list_planes = true;          continue; }
         if (arg == "--list-waves")     { list_waves = true;           continue; }
         if (i + 1 >= argc) {
@@ -222,6 +239,10 @@ int main(int argc, char** argv) {
                     throw std::invalid_argument("--rx-height must be >= 0");
             } else if (arg == "--seed") {
                 prop.seed = static_cast<unsigned>(parse_positive_int(value, "--seed"));
+            } else if (arg == "--terrain-dh") {
+                prop.itm.terrain_delta_h_m = parse_required_double(value, "--terrain-dh");
+                if (prop.itm.terrain_delta_h_m < 0.0)
+                    throw std::invalid_argument("--terrain-dh must be >= 0");
             } else {
                 std::cerr << "Unknown arg: " << arg << "\n";
                 print_help(argv[0]);
@@ -311,7 +332,10 @@ int main(int argc, char** argv) {
     // ---------------------------------------------------------
 
     std::cout << "\nRunning SIL receiver simulation ("
-              << (prop.enabled ? "with attenuation and noise" : "no attenuation") << ")\n";
+              << (!prop.enabled ? "no attenuation"
+                  : prop.model == PathLossModel::LongleyRice ? "Longley-Rice path loss and noise"
+                                                              : "free-space loss and noise")
+              << ")\n";
 
     SilConfig sil_cfg;
 
@@ -351,7 +375,7 @@ int main(int argc, char** argv) {
         if (prop.enabled) {
             std::cout << "  noise floor: " << std::fixed << std::setprecision(2)
                       << result.noise_power_dbm << " dBm per channel in "
-                      << fs_hz / 1e6 << " MHz" << std::defaultfloat << "\n";
+                      << fs_hz / 1e6 << " MHz" << std::defaultfloat << std::setprecision(6) << "\n";
         }
 
         std::cout << "  output scale: "
@@ -368,7 +392,9 @@ int main(int argc, char** argv) {
                   << std::setw(6) << "HITS";
         if (prop.enabled) {
             std::cout << std::setw(10) << "RX_DBM"
-                      << std::setw(9) << "SNR_DB";
+                      << std::setw(9) << "SNR_DB"
+                      << std::setw(9) << "LOSS_DB"
+                      << std::setw(5) << "MODE";
         }
         std::cout << std::setw(15) << "EXPECTED_DPHI"
                   << std::setw(16) << "EXPECTED_THETA\n";
@@ -380,13 +406,21 @@ int main(int argc, char** argv) {
                       << std::setw(6) << station.n_hit;
             if (prop.enabled) {
                 std::cout << std::setw(10) << station.rx_power_dbm
-                          << std::setw(9) << station.snr_db;
+                          << std::setw(9) << station.snr_db
+                          << std::setw(9) << station.path_loss_db
+                          << std::setw(5) << mode_label(station);
             }
             std::cout << std::setw(15) << station.expected_dphi_rad
                       << std::setw(16) << station.expected_theta_deg
                       << '\n';
         }
         std::cout << std::defaultfloat;
+        if (prop.enabled) {
+            bool any_fallback = false;
+            for (const auto& station : result.stations) any_fallback = any_fallback || station.itm_fallback;
+            std::cout << "MODE: FS free space, LOS line of sight, DIF diffraction, TRP troposcatter"
+                      << (any_fallback ? "; FS* = path under 1 km, Longley-Rice not applicable" : "") << "\n";
+        }
 
         // Print dropped stations.
         if (!result.dropped.empty()) {
@@ -435,6 +469,8 @@ int main(int argc, char** argv) {
     // test up to and including p5 with:
     // g++ -std=c++17 -Wall -Wextra -O2 -Isrc -Ihls tests/test_golden_sil.cpp src/golden.cpp src/fft.cpp src/math_utils.cpp src/iq_file_reader.cpp src/fm_stations.cpp -o build/test_golden_sil
     // .\build\test_golden_sil.exe data\chicago_fm_station_metadata_erp.csv output\geographic_sil_capture.iq 41.8746 -87.6301 95.5 12.5 37.5
+
+
 
     return 0;
 }

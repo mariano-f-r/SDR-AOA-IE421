@@ -86,8 +86,10 @@ double initial_bearing_deg(double lat1, double lon1, double lat2, double lon2) {
     return b;
 }
 
-std::vector<FmStationMetadata> load_fm_stations(const std::filesystem::path& csv_path,
-                                                const StationLoadOptions& opts) {
+StationLoadResult load_fm_stations(
+    const std::filesystem::path& csv_path,
+    const StationLoadOptions& opts
+) {
     std::ifstream in(csv_path);
     if (!in) throw std::runtime_error("cannot open station CSV: " + csv_path.string());
 
@@ -121,21 +123,22 @@ std::vector<FmStationMetadata> load_fm_stations(const std::filesystem::path& csv
                   << (s.callsign.empty() ? "?" : s.callsign) << "): " << why << "\n";
     };
 
-    std::vector<FmStationMetadata> stations;
+    StationLoadResult result;
     std::size_t line_no = 1;
     while (std::getline(in, line)) {
         ++line_no;
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (trim(line).empty()) continue;
+        ++result.rows_read;
 
         const auto f = split_csv_line(line);
         FmStationMetadata s;
         s.callsign = field(f, "callsign");
 
-        if (!parse_double(field(f, "freq_mhz"), s.freq_mhz) || s.freq_mhz <= 0.0) { skip(s, line_no, "bad freq_mhz"); continue; }
-        if (!parse_double(field(f, "lat"), s.lat) || s.lat < -90.0 || s.lat > 90.0) { skip(s, line_no, "bad lat"); continue; }
-        if (!parse_double(field(f, "lon"), s.lon) || s.lon < -180.0 || s.lon > 180.0) { skip(s, line_no, "bad lon"); continue; }
-        if (!parse_double(field(f, "erp_kw"), s.erp_kw) || s.erp_kw <= 0.0) { skip(s, line_no, "missing or non-positive erp_kw"); continue; }
+        if (!parse_double(field(f, "freq_mhz"), s.freq_mhz) || s.freq_mhz <= 0.0) { skip(s, line_no, "bad freq_mhz"); ++result.rows_skipped; continue; }
+        if (!parse_double(field(f, "lat"), s.lat) || s.lat < -90.0 || s.lat > 90.0) { skip(s, line_no, "bad lat"); ++result.rows_skipped; continue; }
+        if (!parse_double(field(f, "lon"), s.lon) || s.lon < -180.0 || s.lon > 180.0) { skip(s, line_no, "bad lon"); ++result.rows_skipped; continue; }
+        if (!parse_double(field(f, "erp_kw"), s.erp_kw) || s.erp_kw <= 0.0) { skip(s, line_no, "missing or non-positive erp_kw"); ++result.rows_skipped; continue; }
 
         s.station_name = field(f, "station_name");
         s.city = field(f, "city");
@@ -150,11 +153,12 @@ std::vector<FmStationMetadata> load_fm_stations(const std::filesystem::path& csv
             skip(s, line_no, "filtered out (not use_for_aoa)");
             continue;
         }
-        stations.push_back(std::move(s));
+        result.stations.push_back(std::move(s));
     }
-    return stations;
+    return result;
 }
 
+/*
 SilFmStation::SilFmStation(const FmStationMetadata& meta)
     : callsign(meta.callsign),
       freq_hz(meta.freq_mhz * 1e6),
@@ -169,6 +173,43 @@ std::vector<SilFmStation> make_sil_stations(std::vector<FmStationMetadata> metad
     stations.reserve(metadata.size());
     for (const FmStationMetadata& m : metadata) stations.emplace_back(m);
     return stations;
+}
+*/
+
+std::vector<RadioWave> make_radio_waves(
+    const std::vector<FmStationMetadata>& metadata,
+    double receiver_lat,
+    double receiver_lon
+) {
+    std::vector<RadioWave> waves;
+    waves.reserve(metadata.size());
+
+    for (const auto& meta : metadata) {
+        RadioWave wave;
+
+        wave.callsign = meta.callsign;
+        wave.freq_hz = meta.freq_mhz * 1e6;
+        wave.wavelength_m = kSpeedOfLight / wave.freq_hz;
+        wave.erp_w = meta.erp_kw * 1000.0;
+        wave.haat_m = meta.haat_m;
+
+        wave.tx_lat = meta.lat;
+        wave.tx_lon = meta.lon;
+
+        wave.distance_m = haversine_distance_m(
+            receiver_lat, receiver_lon,
+            meta.lat, meta.lon
+        );
+
+        wave.bearing_deg = initial_bearing_deg(
+            receiver_lat, receiver_lon,
+            meta.lat, meta.lon
+        );
+
+        waves.push_back(std::move(wave));
+    }
+
+    return waves;
 }
 
 double ideal_theta_deg(double bearing_deg, double baseline_azimuth_deg) {

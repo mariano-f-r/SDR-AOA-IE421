@@ -162,11 +162,11 @@ int main(int argc, char* argv[]) {
                   << " samples per channel.\n";
 
         std::cout << "Loading station metadata...\n";
-        std::vector<FmStationMetadata> loaded =
-            load_fm_stations(csv_path);
 
-        const auto stations =
-            make_sil_stations(std::move(loaded));
+        StationLoadResult load_result = load_fm_stations(csv_path);
+
+        std::vector<FmStationMetadata> stations =
+            std::move(load_result.stations);
 
         std::cout << "\nRunning CPU golden reference (tolerance "
                   << tolerance_deg << " deg)...\n\n";
@@ -187,8 +187,10 @@ int main(int argc, char* argv[]) {
         int failed = 0;
         double max_error_deg = 0.0;
 
+        
         for (const auto& station : stations) {
-            const double offset_hz = station.freq_hz - center_hz;
+            const double station_freq_hz = station.freq_mhz * 1e6;
+            const double offset_hz = station_freq_hz - center_hz;
 
             // Skip stations outside the captured frequency range.
             if (std::abs(offset_hz) + 100000.0 > sample_rate_hz / 2.0) {
@@ -201,7 +203,7 @@ int main(int argc, char* argv[]) {
             GoldenResult result = run_golden(
                 isolated.ch1,
                 isolated.ch2,
-                static_cast<float>(station.freq_hz),
+                static_cast<float>(station_freq_hz),
                 0.8318f);
 
             const double measured_theta_deg =
@@ -211,8 +213,8 @@ int main(int argc, char* argv[]) {
             const double bearing_deg = initial_bearing_deg(
                 latitude,
                 longitude,
-                station.tx_lat,
-                station.tx_lon
+                station.lat,
+                station.lon
             );
 
             const double angle_difference =
@@ -224,28 +226,33 @@ int main(int argc, char* argv[]) {
             const double error_deg =
                 wrap_degrees(measured_theta_deg - expected_theta_deg);
 
-            // A NaN theta (|asin argument| > 1) must count as a failure.
-            const bool ok = std::isfinite(error_deg) && std::abs(error_deg) <= tolerance_deg;
+            const bool ok =
+                std::isfinite(error_deg) &&
+                std::abs(error_deg) <= tolerance_deg;
+
             if (!ok) ++failed;
+
             if (std::isfinite(error_deg)) {
-                max_error_deg = std::max(max_error_deg, std::abs(error_deg));
+                max_error_deg =
+                    std::max(max_error_deg, std::abs(error_deg));
             }
 
             std::cout << std::left
-                      << std::setw(12) << station.callsign
-                      << std::setw(12) << std::fixed
-                      << std::setprecision(3) << station.freq_hz / 1e6
-                      << std::setw(14) << std::setprecision(5)
-                      << result.dphi
-                      << std::setw(14) << std::setprecision(4)
-                      << measured_theta_deg
-                      << std::setw(14) << expected_theta_deg
-                      << std::setw(14) << error_deg
-                      << std::setw(6) << (ok ? "ok" : "FAIL")
-                      << '\n';
+                    << std::setw(12) << station.callsign
+                    << std::setw(12) << std::fixed
+                    << std::setprecision(3) << station.freq_mhz
+                    << std::setw(14) << std::setprecision(5)
+                    << result.dphi
+                    << std::setw(14) << std::setprecision(4)
+                    << measured_theta_deg
+                    << std::setw(14) << expected_theta_deg
+                    << std::setw(14) << error_deg
+                    << std::setw(6) << (ok ? "ok" : "FAIL")
+                    << '\n';
 
             ++tested;
         }
+
 
         std::cout << "\nTested " << tested << " stations, " << failed
                   << " outside " << tolerance_deg << " deg, max error "

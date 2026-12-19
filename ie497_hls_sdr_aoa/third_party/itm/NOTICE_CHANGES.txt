@@ -1,0 +1,8 @@
+This directory holds the NTIA Irregular Terrain Model (ITM), https://github.com/NTIA/itm,
+commit 62168e686e8af4a234cf3f8067d80b543a5d52ef, developed by employees of the National Telecommunications and
+Information Administration (NTIA); see LICENSE.md.
+
+Modified 2026-12-20 by scripts/fetch_itm.py (portability only):
+  - backslashes in #include paths replaced with forward slashes
+  - DLLEXPORT uses __declspec(dllexport) only when _WIN32 is defined
+No algorithmic changes.
