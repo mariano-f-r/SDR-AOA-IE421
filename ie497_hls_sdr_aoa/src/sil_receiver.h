@@ -36,7 +36,7 @@ struct SilReceiverConfig {
     double band_margin_hz = 100e3;  // keep |f - center| + margin <= fs/2, else drop (would alias)
     double reception_sphere = 0.0;  // reception sphere radius; 0 => Seidel & Rappaport default
                                     // (distinct from the simulation radius)
-    double target_rms = 0.1;        // output scaled so total RMS (I and Q, both channels) = this
+    double noise_figure_db = 6.0;    // receiver noise figure for kTB noise floor
 };
 
 struct SilResult {

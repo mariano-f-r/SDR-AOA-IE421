@@ -307,10 +307,11 @@ int main(int argc, char **argv) {
   // the waves arriving and hitting the array of antenna (this will require
   // summing each ray's IQ data per antenna). Fourth, once this is done, we can
   // use the CPU golden reference to reconstruct AoA estimations from this
-  // SILSIM. Fifth, add some attenuation for all waves reaching the edge of the
-  // radius of simulation. Namely, free space attenuation, noise floor, and
-  // radio horizon. Sixth, apply longley-rice to rays for all waves reaching the
-  // edge of the radius of simulation.
+  // SILSIM. Fifth and sixth are implemented in sil_receiver.cpp: free-space
+  // loss and receiver kTB noise are applied in physical power units; a 4/3-earth
+  // radio horizon is reported, and ITM area mode supplies terrain-statistical
+  // loss (including beyond-horizon diffraction/troposcatter). ITM uses documented
+  // generic terrain/climate assumptions because no elevation profile is provided.
   //
   // later: building reflection, diffraction, knife edge diffraction/attenuation
   //

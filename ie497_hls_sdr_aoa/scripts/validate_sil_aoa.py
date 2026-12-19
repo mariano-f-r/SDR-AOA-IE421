@@ -110,20 +110,20 @@ def parse_args():
 def check_executables():
     """Check that required executables exist."""
     project_root = Path(__file__).parent.parent
-    build_dir = project_root / "build"
-    
-    executables = [
-        build_dir / "geographic_sil_simulation.exe",
-        build_dir / "test_golden_sil.exe",
-    ]
-    
-    missing = [e for e in executables if not e.exists()]
-    if missing:
+    build_dirs = [project_root / name for name in ("build_gpp", "output", "build")]
+    build_dir = next(
+        (directory for directory in build_dirs
+         if (directory / "geographic_sil_simulation.exe").exists()
+         and (directory / "test_golden_sil.exe").exists()),
+        None,
+    )
+    if build_dir is None:
         print("ERROR: Missing executables:")
-        for e in missing:
-            print(f"  - {e}")
+        for directory in build_dirs:
+            print(f"  - {directory / 'geographic_sil_simulation.exe'}")
+            print(f"  - {directory / 'test_golden_sil.exe'}")
         print("\nBuild the project first:")
-        print("  cd build && cmake .. && cmake --build .")
+        print("  g++ ... -o build_gpp/geographic_sil_simulation.exe")
         sys.exit(1)
     
     return build_dir
@@ -138,17 +138,18 @@ def build_sil_command(build_dir, lat, lon, angle, output_file, args):
     
     cmd = [
         str(exe),
-        f"--lat {lat}",
-        f"--lon {lon}",
-        f"--angle {angle}",
-        f"--file {metadata_file}",
-        f"--output {output_file}",
-        f"--radius {args.radius}",
-        f"--nrays {args.nrays}",
-        f"--duration {args.duration}",
-        f"--fs {args.fs * 1e6}",
-        f"--center {args.center * 1e6}",
-        f"--spacing {args.spacing}",
+        "--lat", str(lat),
+        "--lon", str(lon),
+        "--angle", str(angle),
+        "--file", str(metadata_file),
+        "--stations", str(metadata_file),
+        "--output", str(output_file),
+        "--radius", str(args.radius),
+        "--nrays", str(args.nrays),
+        "--duration", str(args.duration),
+        "--fs", str(args.fs * 1e6),
+        "--center", str(args.center * 1e6),
+        "--spacing", str(args.spacing),
     ]
     
     return cmd
@@ -177,7 +178,7 @@ def run_command(cmd, verbose=False):
     try:
         result = subprocess.run(
             cmd,
-            shell=True,
+            shell=False,
             capture_output=True,
             text=True,
             cwd=os.getcwd()
@@ -233,7 +234,7 @@ def parse_golden_output(output):
             continue
         
         parts = line.split()
-        if len(parts) >= 7:
+        if len(parts) >= 6:
             try:
                 callsign = parts[0]
                 freq_mhz = float(parts[1])
@@ -343,7 +344,7 @@ def main():
                     print(f"  {stderr}")
                 continue
             
-            print("  ✓ IQ capture generated")
+            print("  [OK] IQ capture generated")
             
             # Step 2: Run golden reference
             print("Step 2: Running test_golden_sil...")
@@ -366,7 +367,7 @@ def main():
                 print("  WARNING: No stations processed")
                 continue
             
-            print(f"  ✓ Processed {len(results)} stations")
+            print(f"  [OK] Processed {len(results)} stations")
             
             # Store results with angle key
             all_results[angle] = results
@@ -399,7 +400,7 @@ def main():
             print(f"  {stderr}")
         sys.exit(1)
     
-    print("  ✓ IQ capture generated")
+    print("  [OK] IQ capture generated")
     
     if args.test:
         # Run CMake test instead

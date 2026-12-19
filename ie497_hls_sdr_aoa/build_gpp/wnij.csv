@@ -1,0 +1,2 @@
+"freq_mhz","callsign","station_name","city","hd_radio","has_repeaters_or_boosters","exclude_reason","use_for_aoa","source_url","lat","lon","erp_kw","haat_m","fcc_class","fcc_status","distance_mi","bearing_from_ref_deg","facility_id","licensee"
+"89.5","WNIJ","WNIJ","Dekalb","UNKNOWN","UNKNOWN","co-channel ambiguous: WBEW within 1.3 dB (cannot confirm which transmitter was received)","NO","https://transition.fcc.gov/fcc-bin/fmq?state=IL&serv=FM&freq=0.0&fre2=107.9&list=4","42.015306","-89.002028","50.0","128.0","B","LIC","71.17","278.31","49550","NORTHERN ILLINOIS UNIVERSITY"
