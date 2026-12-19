@@ -163,10 +163,7 @@ int main(int argc, char* argv[]) {
 
         std::cout << "Loading station metadata...\n";
 
-        StationLoadResult load_result = load_fm_stations(csv_path);
-
-        std::vector<FmStationMetadata> stations =
-            std::move(load_result.stations);
+        const auto stations = load_fm_stations(csv_path);
 
         std::cout << "\nRunning CPU golden reference (tolerance "
                   << tolerance_deg << " deg)...\n\n";
