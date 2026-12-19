@@ -12,14 +12,16 @@
 //   Part 3: trace rays to the reception sphere, synthesize two-antenna IQ (sil_receiver.*)
 //   Part 5: free-space attenuation, radio horizon, receiver noise (propagation.*)
 
+#include "fm_stations.h"
+#include "rays.h"
+#include "sil_receiver.h"
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
-#include <iostream>
-#include <memory>
-#include <string>
 #include <iomanip>
+#include <iostream>
 #include <stdexcept>
+#include <string>
 #include <vector>
 #include "fm_stations.h"
 #include "plane_waves.h"
@@ -94,45 +96,46 @@ void print_help(const char* prog) {
               << "  --help         Show this help.\n";
 }
 
-// Parse an arg into a double, or throw std::invalid_argument on non-numeric / non-finite.
-double parse_required_double(const char* arg, const char* flag) {
-    char* end = nullptr;
-    const double value = std::strtod(arg, &end);
-    if (arg == end || *end != '\0' || !std::isfinite(value)) {
-        throw std::invalid_argument(std::string(flag) + " expects a finite number, got '" +
-                                    arg + "'");
-    }
-    return value;
+// Parse an arg into a double, or throw std::invalid_argument on non-numeric /
+// non-finite.
+double parse_required_double(const char *arg, const char *flag) {
+  char *end = nullptr;
+  const double value = std::strtod(arg, &end);
+  if (arg == end || *end != '\0' || !std::isfinite(value)) {
+    throw std::invalid_argument(std::string(flag) +
+                                " expects a finite number, got '" + arg + "'");
+  }
+  return value;
 }
 
 // Parse an arg into a positive integer, or throw std::invalid_argument.
-long parse_positive_int(const char* arg, const char* flag) {
-    char* end = nullptr;
-    const long value = std::strtol(arg, &end, 10);
-    if (arg == end || *end != '\0' || value <= 0) {
-        throw std::invalid_argument(std::string(flag) + " expects a positive integer, got '" +
-                                    arg + "'");
-    }
-    return value;
+long parse_positive_int(const char *arg, const char *flag) {
+  char *end = nullptr;
+  const long value = std::strtol(arg, &end, 10);
+  if (arg == end || *end != '\0' || value <= 0) {
+    throw std::invalid_argument(
+        std::string(flag) + " expects a positive integer, got '" + arg + "'");
+  }
+  return value;
 }
 
 // Return the canonical path if the file exists and is readable, else throw.
-std::filesystem::path get_readable_file(const char* arg, const char* flag) {
-    std::error_code ec;
-    std::filesystem::path path(arg);
-    std::filesystem::path canonical = std::filesystem::canonical(path, ec);
-    if (ec) {
-        throw std::invalid_argument(std::string(flag) + " path is not accessible: '" +
-                                    arg + "'");
-    }
-    if (!std::filesystem::is_regular_file(canonical, ec) || ec) {
-        throw std::invalid_argument(std::string(flag) +
-                                    " path is not a regular file: '" + arg + "'");
-    }
-    return canonical;
+std::filesystem::path get_readable_file(const char *arg, const char *flag) {
+  std::error_code ec;
+  std::filesystem::path path(arg);
+  std::filesystem::path canonical = std::filesystem::canonical(path, ec);
+  if (ec) {
+    throw std::invalid_argument(std::string(flag) +
+                                " path is not accessible: '" + arg + "'");
+  }
+  if (!std::filesystem::is_regular_file(canonical, ec) || ec) {
+    throw std::invalid_argument(std::string(flag) +
+                                " path is not a regular file: '" + arg + "'");
+  }
+  return canonical;
 }
 
-}  // namespace
+} // namespace
 
 int main(int argc, char** argv) {
     bool have_lat = false, have_lon = false, have_angle = false, have_file = false,
@@ -143,12 +146,12 @@ int main(int argc, char** argv) {
     double radius = 1000.0;   // meters
     long nrays = 4000;        // rays per wavefront
 
-    std::filesystem::path output_path = "output/geographic_sil_capture.iq";
+  std::filesystem::path output_path = "output/geographic_sil_capture.iq";
 
-    double duration_s = 0.1;
-    double fs_hz = 12.5e6;
-    double center_hz = 95.5e6;
-    double spacing_m = 0.8318;
+  double duration_s = 0.1;
+  double fs_hz = 12.5e6;
+  double center_hz = 95.5e6;
+  double spacing_m = 0.8318;
 
     PropagationConfig prop;   // part 5 defaults
 
@@ -232,20 +235,178 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
-
-    if (!have_lat || !have_lon || !have_angle || !have_file || !have_stations) {
-        std::cerr << "Error: --lat, --lon, --angle, --stations and --file are all required.\n";
+    if (arg == "--aoa-only") {
+      aoa_only = true;
+      continue;
+    }
+    if (arg == "--list-waves") {
+      list_waves = true;
+      continue;
+    }
+    if (i + 1 >= argc) {
+      std::cerr << arg << " requires an argument.\n";
+      print_help(argv[0]);
+      return 1;
+    }
+    const char *value = argv[++i];
+    try {
+      if (arg == "--lat") {
+        lat = parse_required_double(value, "--lat");
+        have_lat = true;
+      } else if (arg == "--lon") {
+        lon = parse_required_double(value, "--lon");
+        have_lon = true;
+      } else if (arg == "--angle") {
+        angle = parse_required_double(value, "--angle");
+        have_angle = true;
+      } else if (arg == "--file") {
+        file_path = get_readable_file(value, "--file");
+        have_file = true;
+      } else if (arg == "--radius") {
+        radius = parse_required_double(value, "--radius");
+        if (radius <= 0.0) {
+          throw std::invalid_argument(
+              "--radius expects a positive value, got '" +
+              std::to_string(radius) + "'");
+        }
+      } else if (arg == "--nrays") {
+        nrays = parse_positive_int(value, "--nrays");
+      } else if (arg == "--stations") {
+        stations_path = get_readable_file(value, "--stations");
+        have_stations = true;
+      } else if (arg == "--output") {
+        output_path = value;
+      } else if (arg == "--duration") {
+        duration_s = parse_required_double(value, "--duration");
+        if (duration_s <= 0.0)
+          throw std::invalid_argument("--duration must be positive");
+      } else if (arg == "--fs") {
+        fs_hz = parse_required_double(value, "--fs");
+        if (fs_hz <= 0.0)
+          throw std::invalid_argument("--fs must be positive");
+      } else if (arg == "--center") {
+        center_hz = parse_required_double(value, "--center");
+        if (center_hz <= 0.0)
+          throw std::invalid_argument("--center must be positive");
+      } else if (arg == "--spacing") {
+        spacing_m = parse_required_double(value, "--spacing");
+        if (spacing_m <= 0.0)
+          throw std::invalid_argument("--spacing must be positive");
+      } else {
+        std::cerr << "Unknown arg: " << arg << "\n";
         print_help(argv[0]);
         return 1;
+      }
+    } catch (const std::invalid_argument &e) {
+      std::cerr << e.what() << "\n";
+      return 1;
+    }
+  }
+
+  if (!have_lat || !have_lon || !have_angle || !have_file || !have_stations) {
+    std::cerr << "Error: --lat, --lon, --angle, --stations and --file are all "
+                 "required.\n";
+    print_help(argv[0]);
+    return 1;
+  }
+
+  // Validate the receiver position and angle.
+  const bool lat_ok = std::isfinite(lat) && lat >= kLatMin && lat <= kLatMax;
+  const bool lon_ok = std::isfinite(lon) && lon >= kLonMin && lon <= kLonMax;
+  const bool angle_ok =
+      std::isfinite(angle) && angle >= kAngleMin && angle <= kAngleMax;
+  if (!lat_ok || !lon_ok || !angle_ok) {
+    std::cerr << "Invalid receiver: latitude [" << int(kLatMin) << ", "
+              << int(kLatMax) << "], longitude [" << int(kLonMin) << ", "
+              << int(kLonMax) << "], angle [" << int(kAngleMin) << ", "
+              << int(kAngleMax) << "] deg.\n";
+    return 1;
+  }
+
+  std::cout << "Geographic SIL simulation\n"
+            << "  position: " << lat << " deg lat, " << lon << " deg lon\n"
+            << "  angle   : " << angle << " deg relative to true north\n"
+            << "  file    : " << file_path << "\n"
+            << "  radius  : " << radius << " m\n"
+            << "  nrays   : " << nrays << "\n";
+
+  // part 2
+
+  StationLoadOptions load_opts;
+  load_opts.only_use_for_aoa = aoa_only;
+  std::vector<FmStationMetadata> metadata;
+  try {
+    metadata = load_fm_stations(stations_path, load_opts);
+  } catch (const std::runtime_error &e) {
+    std::cerr << e.what() << "\n";
+    return 1;
+  }
+
+  const std::vector<SilFmStation> sil_stations = make_sil_stations(metadata);
+  std::cout << "  stations: " << sil_stations.size() << " loaded\n";
+
+  // Ideal (clean single-LOS) arrival angle off broadside per station, for reference. The
+  // SIL just produces IQ; recovering the angle is the estimator's job.
+  std::cout << "\nExpected (ideal) arrival angles:\n";
+  for (const SilFmStation &s : sil_stations) {
+    const double bearing =
+        initial_bearing_deg(lat, lon, s.tx_lat, s.tx_lon);
+    std::cout << "  " << s.callsign << ": theta = " << std::setprecision(4)
+              << ideal_theta_deg(bearing, angle) << " deg\n";
+  }
+  std::cout << std::defaultfloat << "\n";
+
+  if (list_waves) {
+    std::cout << std::fixed
+              << "callsign,freq_mhz,erp_w,bearing_deg\n";
+    for (const auto &s : sil_stations) {
+      const double b =
+          initial_bearing_deg(lat, lon, s.tx_lat, s.tx_lon);
+      const double bearing_360 = b < 0 ? b + 360.0 : b;
+      std::cout << s.callsign << ',' << std::setprecision(1) << s.freq_hz / 1e6
+                << ',' << s.erp_w << ',' << std::setprecision(2)
+                << bearing_360 << '\n';
+    }
+    std::cout << std::defaultfloat;
+  }
+
+  // ---------------------------------------------------------
+  // PART 3: Ray tracing and two-antenna IQ synthesis
+  // ---------------------------------------------------------
+
+  std::cout << "\nRunning Part 3: SIL receiver simulation\n";
+
+  SilReceiverConfig sil_rx_cfg;
+
+  // Receiver position
+  sil_rx_cfg.lat = lat;
+  sil_rx_cfg.lon = lon;
+
+  // SDR configuration
+  sil_rx_cfg.center_hz = center_hz;
+  sil_rx_cfg.fs_hz = fs_hz;
+  sil_rx_cfg.duration_s = duration_s;
+
+  // Antenna array geometry
+  sil_rx_cfg.spacing_m = spacing_m;
+  sil_rx_cfg.baseline_azimuth_deg = angle;
+
+  // Reception sphere: 0 uses the Seidel & Rappaport default (distinct from the sim radius).
+  sil_rx_cfg.reception_sphere = 0.0;
+
+  try {
+    const SilResult result =
+        run_sil_receiver(sil_stations, radius, nrays, sil_rx_cfg);
+
+    std::cout << "  IQ samples: " << result.rx0.size() << "\n";
+
+    // Create output directory if necessary.
+    if (!output_path.parent_path().empty()) {
+      std::filesystem::create_directories(output_path.parent_path());
     }
 
-    std::unique_ptr<ReceiverConfig> config;
-    try {
-        config = std::make_unique<ReceiverConfig>(lat, lon, angle);
-    } catch (const std::invalid_argument& e) {
-        std::cerr << e.what() << "\n";
-        return 1;
-    }
+    // Write interleaved two-channel IQ data.
+    write_sink(output_path, result.rx0, result.rx1);
 
     std::cout << "Geographic SIL simulation\n"
               << "  position: " << config->lat << " deg lat, " << config->lon << " deg lon\n"
@@ -255,6 +416,10 @@ int main(int argc, char** argv) {
               << "  radius  : " << radius << " m\n"
               << "  nrays   : " << nrays << "\n";
 
+  } catch (const std::exception &e) {
+    std::cerr << "SIL simulation failed: " << e.what() << '\n';
+    return 1;
+  }
 
     // ---------------------------------------------------------
     // PARTS 1-2: stations and plane waves

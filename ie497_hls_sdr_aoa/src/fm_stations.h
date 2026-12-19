@@ -1,6 +1,7 @@
 // fm_stations.h
 //
-// FM station CSV parsing and RadioWave setup for the geographic SIL simulation.
+// FM station CSV parsing (Record form) and the deriving of SIL station objects for the
+// geographic SIL simulation.
 #pragma once
 
 #include <cstddef>
@@ -11,7 +12,8 @@
 constexpr double kSpeedOfLight = 299792458.0;  // m/s
 
 // One row of chicago_fm_station_metadata[_erp].csv (only the fields the sim needs).
-struct FmStation {
+// This is the Record form: static facts about a transmitter, straight from the file.
+struct FmStationMetadata {
     double freq_mhz = 0.0;
     std::string callsign;
     std::string station_name;
@@ -30,34 +32,36 @@ struct StationLoadOptions {
     bool only_use_for_aoa = false;  // keep only rows with use_for_aoa == YES
 };
 
-struct StationLoadResult {
-    std::vector<FmStation> stations;
-    std::size_t rows_read = 0;
-    std::size_t rows_skipped = 0;          // malformed / missing required data
-    std::size_t rows_filtered = 0;         // dropped by options (e.g. use_for_aoa == NO)
-    std::vector<std::string> warnings;     // one per skipped row
-};
+// Loads every usable FmStationMetadata row from `csv_path` and returns them. Throws
+// std::runtime_error on a fatal problem (unopenable file or missing required column).
+// Non-fatal parse problems (bad/non-positive numeric fields, empty rows, rows dropped by
+// `opts`) are printed to stderr as they are encountered, not returned.
+std::vector<FmStationMetadata> load_fm_stations(const std::filesystem::path& csv_path,
+                                                const StationLoadOptions& opts = {});
 
-// Throws std::runtime_error if the file can't be opened or required columns are missing.
-StationLoadResult load_fm_stations(const std::filesystem::path& csv_path,
-                                   const StationLoadOptions& opts = {});
+// A transmitter expressed for the SIL simulation. Consumes one FmStationMetadata Record to
+// derive the parameters the sim needs, including its own geographic position (sufficient for
+// it to carry out its propagation role).
+struct SilFmStation {
+    explicit SilFmStation(const FmStationMetadata& meta);
 
-// A transmitting source as seen from the receiver. Waveform, plane-wave
-// placement, and attenuation get added here in later steps.
-struct RadioWave {
     std::string callsign;
-    double freq_hz = 0.0;        // center frequency
-    double wavelength_m = 0.0;   // c / f
-    double erp_w = 0.0;          // initial broadcast power (ERP, watts)
-    double tx_lat = 0.0;
-    double tx_lon = 0.0;
-    double haat_m = 0.0;
-    double distance_m = 0.0;     // great-circle distance receiver -> station
-    double bearing_deg = 0.0;    // true-north bearing receiver -> station, [-180, 180)
+    double freq_hz = 0.0;      // center frequency
+    double wavelength_m = 0.0; // c / f
+    double erp_w = 0.0;        // effective radiated power, watts
+    double haat_m = 0.0;       // height above average terrain (m)
+    double tx_lat = 0.0;       // deg, WGS84
+    double tx_lon = 0.0;       // deg, WGS84
 };
 
-std::vector<RadioWave> make_radio_waves(const std::vector<FmStation>& stations,
-                                        double rx_lat_deg, double rx_lon_deg);
+// Derive one SilFmStation from each FmStationMetadata record.
+std::vector<SilFmStation> make_sil_stations(std::vector<FmStationMetadata> metadata);
+
+// The ideal angle off broadside at which a station's clean, single-line-of-sight arrival
+// would strike the array, given its bearing from the receiver and the array's baseline
+// azimuth (the receiver's angle to true north). Reference only (the SIL sim produces the IQ;
+// recovering the angle is the estimator's job).
+double ideal_theta_deg(double bearing_deg, double baseline_azimuth_deg);
 
 // Great-circle helpers (spherical earth, R = 6371008.8 m).
 double haversine_distance_m(double lat1_deg, double lon1_deg, double lat2_deg, double lon2_deg);

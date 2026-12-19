@@ -100,7 +100,7 @@ target_include_directories(analyze_multistation_aoa PRIVATE src hls)
 add_executable(geographic_sil_simulation
     src/geographic_sil_simulation.cpp
     src/fm_stations.cpp
-    src/plane_waves.cpp
+    src/rays.cpp
     src/sil_receiver.cpp
     src/propagation.cpp
 )

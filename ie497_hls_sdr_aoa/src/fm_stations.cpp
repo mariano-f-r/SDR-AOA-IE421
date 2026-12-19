@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <stdexcept>
 
@@ -85,8 +86,8 @@ double initial_bearing_deg(double lat1, double lon1, double lat2, double lon2) {
     return b;
 }
 
-StationLoadResult load_fm_stations(const std::filesystem::path& csv_path,
-                                   const StationLoadOptions& opts) {
+std::vector<FmStationMetadata> load_fm_stations(const std::filesystem::path& csv_path,
+                                                const StationLoadOptions& opts) {
     std::ifstream in(csv_path);
     if (!in) throw std::runtime_error("cannot open station CSV: " + csv_path.string());
 
@@ -115,28 +116,26 @@ StationLoadResult load_fm_stations(const std::filesystem::path& csv_path,
         return trim(f[it->second]);
     };
 
-    StationLoadResult res;
+    auto skip = [&](const FmStationMetadata& s, std::size_t line_no, const std::string& why) {
+        std::cerr << "warning: station line " << line_no << " ("
+                  << (s.callsign.empty() ? "?" : s.callsign) << "): " << why << "\n";
+    };
+
+    std::vector<FmStationMetadata> stations;
     std::size_t line_no = 1;
     while (std::getline(in, line)) {
         ++line_no;
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (trim(line).empty()) continue;
-        ++res.rows_read;
 
         const auto f = split_csv_line(line);
-        FmStation s;
+        FmStationMetadata s;
         s.callsign = field(f, "callsign");
 
-        auto skip = [&](const std::string& why) {
-            ++res.rows_skipped;
-            res.warnings.push_back("line " + std::to_string(line_no) + " (" +
-                                   (s.callsign.empty() ? "?" : s.callsign) + "): " + why);
-        };
-
-        if (!parse_double(field(f, "freq_mhz"), s.freq_mhz) || s.freq_mhz <= 0.0) { skip("bad freq_mhz"); continue; }
-        if (!parse_double(field(f, "lat"), s.lat) || s.lat < -90.0 || s.lat > 90.0) { skip("bad lat"); continue; }
-        if (!parse_double(field(f, "lon"), s.lon) || s.lon < -180.0 || s.lon > 180.0) { skip("bad lon"); continue; }
-        if (!parse_double(field(f, "erp_kw"), s.erp_kw) || s.erp_kw <= 0.0) { skip("missing or non-positive erp_kw"); continue; }
+        if (!parse_double(field(f, "freq_mhz"), s.freq_mhz) || s.freq_mhz <= 0.0) { skip(s, line_no, "bad freq_mhz"); continue; }
+        if (!parse_double(field(f, "lat"), s.lat) || s.lat < -90.0 || s.lat > 90.0) { skip(s, line_no, "bad lat"); continue; }
+        if (!parse_double(field(f, "lon"), s.lon) || s.lon < -180.0 || s.lon > 180.0) { skip(s, line_no, "bad lon"); continue; }
+        if (!parse_double(field(f, "erp_kw"), s.erp_kw) || s.erp_kw <= 0.0) { skip(s, line_no, "missing or non-positive erp_kw"); continue; }
 
         s.station_name = field(f, "station_name");
         s.city = field(f, "city");
@@ -147,28 +146,35 @@ StationLoadResult load_fm_stations(const std::filesystem::path& csv_path,
         if (parse_double(field(f, "facility_id"), fid)) s.facility_id = static_cast<long>(fid);
         s.use_for_aoa = upper(field(f, "use_for_aoa")) == "YES";
 
-        if (opts.only_use_for_aoa && !s.use_for_aoa) { ++res.rows_filtered; continue; }
-        res.stations.push_back(std::move(s));
+        if (opts.only_use_for_aoa && !s.use_for_aoa) {
+            skip(s, line_no, "filtered out (not use_for_aoa)");
+            continue;
+        }
+        stations.push_back(std::move(s));
     }
-    return res;
+    return stations;
 }
 
-std::vector<RadioWave> make_radio_waves(const std::vector<FmStation>& stations,
-                                        double rx_lat, double rx_lon) {
-    std::vector<RadioWave> waves;
-    waves.reserve(stations.size());
-    for (const FmStation& s : stations) {
-        RadioWave w;
-        w.callsign = s.callsign;
-        w.freq_hz = s.freq_mhz * 1e6;
-        w.wavelength_m = kSpeedOfLight / w.freq_hz;
-        w.erp_w = s.erp_kw * 1000.0;
-        w.tx_lat = s.lat;
-        w.tx_lon = s.lon;
-        w.haat_m = s.haat_m;
-        w.distance_m = haversine_distance_m(rx_lat, rx_lon, s.lat, s.lon);
-        w.bearing_deg = initial_bearing_deg(rx_lat, rx_lon, s.lat, s.lon);
-        waves.push_back(std::move(w));
-    }
-    return waves;
+SilFmStation::SilFmStation(const FmStationMetadata& meta)
+    : callsign(meta.callsign),
+      freq_hz(meta.freq_mhz * 1e6),
+      wavelength_m(kSpeedOfLight / (meta.freq_mhz * 1e6)),
+      erp_w(meta.erp_kw * 1000.0),
+      haat_m(meta.haat_m),
+      tx_lat(meta.lat),
+      tx_lon(meta.lon) {}
+
+std::vector<SilFmStation> make_sil_stations(std::vector<FmStationMetadata> metadata) {
+    std::vector<SilFmStation> stations;
+    stations.reserve(metadata.size());
+    for (const FmStationMetadata& m : metadata) stations.emplace_back(m);
+    return stations;
+}
+
+double ideal_theta_deg(double bearing_deg, double baseline_azimuth_deg) {
+    // sin(theta) = cos(beta - alpha) * cos(el); el = 0 for a horizontally-arriving wave.
+    const double beta = bearing_deg * kPi / 180.0;
+    const double alpha = baseline_azimuth_deg * kPi / 180.0;
+    const double proj = std::max(-1.0, std::min(1.0, std::cos(beta - alpha)));
+    return std::asin(proj) * 180.0 / kPi;
 }
