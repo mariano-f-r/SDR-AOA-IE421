@@ -32,6 +32,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <utility>
 
 namespace {
 constexpr double PI = 3.14159265358979323846;
@@ -161,11 +162,11 @@ int main(int argc, char* argv[]) {
                   << " samples per channel.\n";
 
         std::cout << "Loading station metadata...\n";
-        StationLoadResult loaded =
+        std::vector<FmStationMetadata> loaded =
             load_fm_stations(csv_path);
 
-        const auto waves =
-            make_radio_waves(loaded.stations, latitude, longitude);
+        const auto stations =
+            make_sil_stations(std::move(loaded));
 
         std::cout << "\nRunning CPU golden reference (tolerance "
                   << tolerance_deg << " deg)...\n\n";
@@ -186,8 +187,8 @@ int main(int argc, char* argv[]) {
         int failed = 0;
         double max_error_deg = 0.0;
 
-        for (const auto& wave : waves) {
-            const double offset_hz = wave.freq_hz - center_hz;
+        for (const auto& station : stations) {
+            const double offset_hz = station.freq_hz - center_hz;
 
             // Skip stations outside the captured frequency range.
             if (std::abs(offset_hz) + 100000.0 > sample_rate_hz / 2.0) {
@@ -200,15 +201,22 @@ int main(int argc, char* argv[]) {
             GoldenResult result = run_golden(
                 isolated.ch1,
                 isolated.ch2,
-                static_cast<float>(wave.freq_hz),
+                static_cast<float>(station.freq_hz),
                 0.8318f);
 
             const double measured_theta_deg =
                 static_cast<double>(result.theta) * 180.0 / PI;
 
             // Horizontal-plane expectation (zero elevation).
+            const double bearing_deg = initial_bearing_deg(
+                latitude,
+                longitude,
+                station.tx_lat,
+                station.tx_lon
+            );
+
             const double angle_difference =
-                (wave.bearing_deg - baseline_angle_deg) * PI / 180.0;
+                (bearing_deg - baseline_angle_deg) * PI / 180.0;
 
             const double expected_theta_deg =
                 std::asin(std::cos(angle_difference)) * 180.0 / PI;
@@ -224,9 +232,9 @@ int main(int argc, char* argv[]) {
             }
 
             std::cout << std::left
-                      << std::setw(12) << wave.callsign
+                      << std::setw(12) << station.callsign
                       << std::setw(12) << std::fixed
-                      << std::setprecision(3) << wave.freq_hz / 1e6
+                      << std::setprecision(3) << station.freq_hz / 1e6
                       << std::setw(14) << std::setprecision(5)
                       << result.dphi
                       << std::setw(14) << std::setprecision(4)
