@@ -79,7 +79,7 @@ struct SilSimulationConfig {
     SilWaveformConfig waveform;     // modulation source settings
 
     double receiver_height_m = 1.5;          // receiver antenna height above ground (m)
-    double default_building_height_m = 10.0; // assumed height when OSM building height == 0
+    double default_building_height_m = 40.0; // assumed height when OSM building height == 0
     double penetration_loss_db = 5.0;        // penetration loss through walls (dB)
     int max_bounces = 2;                     // maximum reflection bounces per ray
     int max_transmissions = 8;               // maximum wall transmissions per ray

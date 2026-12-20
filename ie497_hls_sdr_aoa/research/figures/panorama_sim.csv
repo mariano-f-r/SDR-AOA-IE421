@@ -1,0 +1,4 @@
+freq_mhz_provisional,snap_mhz,bearing_deg_relative,core_spread_deg,msc,power_db,split_half_dbearing_deg,callsign_provisional,fcc_bearing_deg,bin
+95.8326,95.8,0.00,0.00,1.000,-1.2,nan,,nan,4314
+97.6667,97.7,19.22,0.00,1.000,0.0,nan,WLQI,158.6,5516
+99.6672,99.7,-29.50,0.00,1.000,-0.6,nan,,nan,6827

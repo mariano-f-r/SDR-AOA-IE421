@@ -369,6 +369,8 @@ struct MultipathStats {
     std::size_t diffracted_hits = 0;
     std::size_t wall_interactions = 0;
     std::size_t rooftop_grazing_rays = 0;
+    std::size_t rooftop_diffracted_rays = 0;
+    std::size_t los_fallback_stations = 0;
 };
 
 struct MultipathResult {
@@ -537,6 +539,60 @@ MultipathResult trace_rays_with_multipath(
 
     result.stats.diffracted_hits = candidate_corners.size();
     result.rays.insert(result.rays.end(), candidate_corners.begin(), candidate_corners.end());
+
+    // Over-the-rooftop knife-edge diffraction for direct rays blocked by taller buildings:
+    // keeps stations receivable over rooftops (vertical plane) even when 2D horizontal wall
+    // chains (e.g. 13-88 walls of 40 m untagged OSM buildings) kill transmitted rays.
+    if (result.stats.direct_hits == 0) {
+        for (const Ray& r : initial_rays) {
+            const double t_ca = -dot(r.origin, r.direction);
+            if (t_ca <= 0.0 || norm(r.origin + t_ca * r.direction) > reception_sphere_m) {
+                continue;
+            }
+            const Vec2 inv_dir = safe_inv_dir(r.direction);
+            double worst_v = -10.0;
+            bool was_blocked = false;
+            for (const PreprocessedBuilding& bld : scene.buildings) {
+                if (!ray_hits_aabb(r.origin, inv_dir, bld, ray_extensions::kWallOffsetM, t_ca)) {
+                    continue;
+                }
+                for (const WallEdge& edge : bld.edges) {
+                    double t = 0.0;
+                    if (!ray_segment_t(r.origin, r.direction, edge.a, edge.b,
+                                       ray_extensions::kWallOffsetM, t_ca, t)) {
+                        continue;
+                    }
+                    const Vec2 hit_pt = r.origin + t * r.direction;
+                    const double dist_from_rx = norm(hit_pt);
+                    const double los_h = los_height_at_dist(dist_from_rx, d_tx_m, rx_height, tx_height);
+                    const double d2 = std::max(dist_from_rx, 1.0);
+                    const double d1 = std::max(d_tx_m - dist_from_rx, 1.0);
+                    const double h_obs = bld.height_m - los_h;
+                    const double v = ray_extensions::rooftop_diffraction_v(h_obs, d1, d2, wavelength);
+                    if (v > worst_v) worst_v = v;
+                    if (bld.height_m > los_h) was_blocked = true;
+                }
+            }
+            if (was_blocked && worst_v > -0.78) {
+                const std::complex<double> F =
+                    ray_extensions::complex_knife_edge_diffraction(worst_v);
+                ray_extensions::MultipathRay dr;
+                dr.ray = r;
+                dr.ray.power_w = initial_ray_power * std::norm(F);
+                dr.ray.wavelength_m = wavelength;
+                dr.ray.phase_rad += std::arg(F);
+                dr.power_W_Hz = dr.ray.power_w;
+                dr.bounce_count = 0;
+                dr.transmission_count = 0;
+                dr.is_diffracted = false;
+                if (dr.ray.power_w > 0.0) {
+                    result.rays.push_back(dr);
+                    ++result.stats.rooftop_diffracted_rays;
+                }
+            }
+        }
+    }
+
     return result;
 }
 
@@ -596,6 +652,24 @@ SilResult run_sil_receiver_multipath(const std::vector<SilFmStation>& stations,
         total_stats.diffracted_hits += mp.stats.diffracted_hits;
         total_stats.wall_interactions += mp.stats.wall_interactions;
         total_stats.rooftop_grazing_rays += mp.stats.rooftop_grazing_rays;
+        total_stats.rooftop_diffracted_rays += mp.stats.rooftop_diffracted_rays;
+
+        bool used_los_fallback = false;
+        if (mp.rays.empty()) {
+            // Keep every in-band station visible even when all multipath rays are cut off.
+            for (const Ray& r : rays) {
+                if (r.power_w > 0.0) {
+                    ray_extensions::MultipathRay mr;
+                    mr.ray = r;
+                    mr.power_W_Hz = r.power_w;
+                    mp.rays.push_back(mr);
+                }
+            }
+            if (!mp.rays.empty()) {
+                used_los_fallback = true;
+                ++total_stats.los_fallback_stations;
+            }
+        }
 
         if (mp.rays.empty()) {
             dropped.push_back(station.callsign + ": no rays hit the reception sphere");
@@ -607,7 +681,8 @@ SilResult run_sil_receiver_multipath(const std::vector<SilFmStation>& stations,
                   << " dB, ITM=" << wavefront.itm_loss_db << " dB ("
                   << (wavefront.used_itm ? "ITM" : "FSPL fallback")
                   << "), horizon=" << wavefront.radio_horizon_m / 1000.0 << " km"
-                  << (wavefront.beyond_radio_horizon ? " (beyond)" : " (LOS range)") << '\n';
+                  << (wavefront.beyond_radio_horizon ? " (beyond)" : " (LOS range)")
+                  << (used_los_fallback ? " [LOS fallback]" : "") << '\n';
         std::complex<double> c[2] = {0.0, 0.0};
         for (const auto& mr : mp.rays) {
             const Ray& ray = mr.ray;
@@ -638,7 +713,9 @@ SilResult run_sil_receiver_multipath(const std::vector<SilFmStation>& stations,
               << ", transmitted=" << total_stats.transmitted_hits
               << ", diffracted=" << total_stats.diffracted_hits
               << " (wall_hits=" << total_stats.wall_interactions
-              << ", rooftop_grazing=" << total_stats.rooftop_grazing_rays << ")\n";
+              << ", rooftop_grazing=" << total_stats.rooftop_grazing_rays
+              << ", rooftop_diffracted=" << total_stats.rooftop_diffracted_rays
+              << ", los_fallback_stations=" << total_stats.los_fallback_stations << ")\n";
     if (!dropped.empty()) {
         std::cout << "\nDropped stations:\n";
         for (const auto& dropped_station : dropped) std::cout << "  " << dropped_station << '\n';

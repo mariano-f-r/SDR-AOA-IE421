@@ -55,10 +55,10 @@ def main():
                     help="force re-fetching buildings even if cached")
 
     # Multipath parameters
-    ap.add_argument("--receiver-height", type=float, default=1.5,
-                    help="receiver antenna height above ground (m, default 1.5)")
-    ap.add_argument("--default-building-height", type=float, default=10.0,
-                    help="assumed height for OSM buildings without height tag (m, default 10)")
+    ap.add_argument("--receiver-height", type=float, default=0.0,
+                    help="receiver antenna height above ground (m, default 0)")
+    ap.add_argument("--default-building-height", type=float, default=40.0,
+                    help="assumed height for OSM buildings without height tag (m, default 40)")
     ap.add_argument("--penetration-loss", type=float, default=5.0,
                     help="wall penetration loss (dB, default 5.0)")
     ap.add_argument("--max-bounces", type=int, default=2,

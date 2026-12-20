@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -43,8 +44,10 @@ void print_help(const char *prog) {
          "4000).\n"
       << "  --stations <path>  FM station metadata CSV "
          "(chicago_fm_station_metadata[_erp].csv).\n"
-      << "  --buildings <path> Building footprints file (scripts/fetch_buildings.py output,"
-         " optional).\n"
+      << "  --buildings <path> Building footprints file (default: auto-fetch OSM via\n"
+         "                     scripts/fetch_buildings.py).\n"
+      << "  --no-buildings     Disable building fetch and multipathing (LOS only).\n"
+      << "  --no-multipath     Alias for --no-buildings.\n"
       << "  --aoa-only         Keep only stations with use_for_aoa == YES.\n"
       << "  --list-waves       Print the per-station wave table as CSV.\n"
       << "  --output <path>   Output interleaved two-channel IQ file.\n"
@@ -57,8 +60,8 @@ void print_help(const char *prog) {
       << "  --waveform-path <path>  Alias for --waveform-file.\n"
       << "  --waveform <path>       Alias for --waveform-file.\n"
       << "  --waveform-rate <hz>    Sample rate of the waveform file (default: infer).\n"
-      << "  --receiver-height <m>   Receiver antenna height above ground (default 1.5).\n"
-      << "  --default-building-height <m> Assumed height when OSM omits height (default 10).\n"
+      << "  --receiver-height <m>   Receiver antenna height above ground (default 0).\n"
+      << "  --default-building-height <m> Assumed height when OSM omits height (default 40).\n"
       << "  --penetration-loss <dB> Wall penetration loss (default 5 dB).\n"
       << "  --max-bounces <n>       Max reflection bounces per ray (default 2).\n"
       << "  --min-power-ratio <r>   Power cutoff as ratio of parent (default 0.01).\n"
@@ -117,12 +120,78 @@ std::filesystem::path get_readable_file(const char *arg, const char *flag) {
   return canonical;
 }
 
+// Locate scripts/fetch_buildings.py relative to the executable or working directory.
+std::filesystem::path find_fetch_buildings_script(const char *prog) {
+  std::error_code ec;
+  const std::filesystem::path exe_dir =
+      std::filesystem::weakly_canonical(std::filesystem::path(prog), ec)
+          .parent_path();
+  const std::vector<std::filesystem::path> candidates = {
+      exe_dir / ".." / "scripts" / "fetch_buildings.py",
+      std::filesystem::path("scripts") / "fetch_buildings.py",
+      std::filesystem::path("ie497_hls_sdr_aoa") / "scripts" /
+          "fetch_buildings.py",
+  };
+  for (const auto &c : candidates) {
+    if (std::filesystem::is_regular_file(c, ec) && !ec) {
+      return std::filesystem::weakly_canonical(c, ec);
+    }
+  }
+  return {};
+}
+
+// Run scripts/fetch_buildings.py automatically so multipathing works out of the box.
+std::filesystem::path fetch_osm_buildings(const char *prog, double lat,
+                                          double lon, double radius_m) {
+  const std::filesystem::path script = find_fetch_buildings_script(prog);
+  if (script.empty()) {
+    throw std::runtime_error(
+        "could not locate scripts/fetch_buildings.py for automatic OSM fetch "
+        "(pass --buildings <path> or --no-buildings)");
+  }
+
+  const std::filesystem::path project_root = script.parent_path().parent_path();
+  const std::filesystem::path out_path = project_root / "data" / "buildings.osm";
+  std::error_code ec;
+  std::filesystem::create_directories(out_path.parent_path(), ec);
+
+#ifdef _WIN32
+  const char *python_bin = "python";
+#else
+  const char *python_bin = "python3";
+#endif
+
+  std::ostringstream cmd;
+  cmd << python_bin << " \"" << script.string() << "\""
+      << " --lat " << std::fixed << std::setprecision(6) << lat
+      << " --lon " << lon
+      << " --radius " << std::setprecision(1) << radius_m
+      << " --out \"" << out_path.string() << "\"";
+
+#ifdef _WIN32
+  // cmd.exe strips outer quotes when a command line starts and ends with '"'.
+  const std::string shell_cmd = "\"" + cmd.str() + "\"";
+#else
+  const std::string shell_cmd = cmd.str();
+#endif
+
+  std::cout << "  fetching OSM buildings via " << script.filename().string()
+            << " ...\n";
+  const int rc = std::system(shell_cmd.c_str());
+  if (rc != 0) {
+    throw std::runtime_error(
+        "automatic OSM building fetch failed (exit code " + std::to_string(rc) +
+        "). Check network/cache or pass --buildings <path> / --no-buildings.");
+  }
+  return out_path;
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
   bool have_lat = false, have_lon = false, have_angle = false,
        have_stations = false, aoa_only = false,
-       list_waves = false;
+       list_waves = false, disable_multipath = false;
   double lat = 0.0, lon = 0.0, angle = 0.0;
   std::filesystem::path stations_path;
   std::filesystem::path buildings_path;
@@ -139,8 +208,8 @@ int main(int argc, char **argv) {
   double waveform_rate = 0.0;
 
   // Multipath propagation parameters
-  double receiver_height = 1.5;           // receiver antenna height (m)
-  double default_building_height = 10.0;  // fallback height when OSM omits height (m)
+  double receiver_height = 0.0;           // receiver antenna height (m)
+  double default_building_height = 40.0;  // fallback height when OSM omits height (m)
   double penetration_loss = 5.0;          // wall penetration loss (dB)
   int max_bounces = 2;                    // max reflection bounces
   double min_power_ratio = 0.01;          // power cutoff ratio
@@ -158,6 +227,10 @@ int main(int argc, char **argv) {
     }
     if (arg == "--list-waves") {
       list_waves = true;
+      continue;
+    }
+    if (arg == "--no-buildings" || arg == "--no-multipath") {
+      disable_multipath = true;
       continue;
     }
     if (i + 1 >= argc) {
@@ -217,8 +290,8 @@ int main(int argc, char **argv) {
           throw std::invalid_argument("waveform rate must be positive");
       } else if (arg == "--receiver-height") {
         receiver_height = parse_required_double(value, "--receiver-height");
-        if (receiver_height <= 0.0)
-          throw std::invalid_argument("receiver height must be positive");
+        if (receiver_height < 0.0)
+          throw std::invalid_argument("receiver height must be non-negative");
       } else if (arg == "--default-building-height") {
         default_building_height =
             parse_required_double(value, "--default-building-height");
@@ -323,10 +396,19 @@ int main(int argc, char **argv) {
     std::cout << std::defaultfloat;
   }
 
-  // Optional building footprints (OSM). When provided, Part 3 runs multipath
-  // ray tracing (reflections, transmission, blocking, rooftop and corner diffraction).
+  // Building footprints (OSM). Multipathing is ON by default: if --buildings
+  // was not passed (and --no-buildings/--no-multipath was not set), fetch/load
+  // buildings automatically via scripts/fetch_buildings.py (cached on disk).
   std::vector<Building> buildings;
-  if (!buildings_path.empty()) {
+  if (!disable_multipath) {
+    if (buildings_path.empty()) {
+      try {
+        buildings_path = fetch_osm_buildings(argv[0], lat, lon, radius);
+      } catch (const std::runtime_error &e) {
+        std::cerr << e.what() << "\n";
+        return 1;
+      }
+    }
     try {
       buildings = load_buildings(buildings_path.string());
     } catch (const std::runtime_error &e) {
@@ -334,7 +416,9 @@ int main(int argc, char **argv) {
       return 1;
     }
     std::cout << "  buildings: " << buildings.size()
-              << " footprints loaded\n";
+              << " footprints loaded from " << buildings_path << "\n";
+  } else {
+    std::cout << "  buildings: disabled (--no-buildings/--no-multipath)\n";
   }
 
   // ---------------------------------------------------------

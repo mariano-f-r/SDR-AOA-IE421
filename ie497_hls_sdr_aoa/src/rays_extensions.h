@@ -36,8 +36,8 @@ constexpr double kConcreteEpsR = 5.31;
 constexpr double kConcreteSigmaC = 0.0326;
 constexpr double kConcreteSigmaD = 0.8095;
 
-// Assumed default building height (m) when OSM lacks a height tag (~3 stories).
-constexpr double kDefaultBuildingHeightM = 10.0;
+// Assumed default building height (m) when OSM lacks a height tag.
+constexpr double kDefaultBuildingHeightM = 40.0;
 
 // Multipath tracking wrapper around main's `Ray` struct.
 struct MultipathRay {
