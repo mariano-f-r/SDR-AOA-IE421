@@ -37,7 +37,7 @@ EARTH_RADIUS_M = 6371008.8
 
 # Overpass requires a recognizable User-Agent (name + contact) so operators can reach the
 # author of abusive queries. Generic/UUID agents get rejected or rate-limited.
-USER_AGENT = "silsim-student-project (mrodr292@illinois.edu)"
+USER_AGENT = "silsim-student-project (agovind3@illinois.edu)"
 
 
 def project(lat0_deg, lon0_deg, lat_deg, lon_deg):
