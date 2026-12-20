@@ -283,6 +283,8 @@ int main(int argc, char **argv) {
   sil_rx_cfg.baseline_azimuth_deg = angle;
 
   SilSimulationConfig sil_sim_cfg;
+  sil_sim_cfg.radius_m = radius;
+  sil_sim_cfg.nrays = nrays;
   sil_sim_cfg.fm_deviation_hz = 75e3;
   sil_sim_cfg.band_margin_hz = 100e3;
   sil_sim_cfg.reception_sphere = 0.0;
@@ -296,7 +298,7 @@ int main(int argc, char **argv) {
 
   try {
     const SilResult result =
-        run_sil_receiver(sil_stations, radius, nrays, sil_rx_cfg, sil_sim_cfg);
+        run_sil_receiver(sil_stations, sil_rx_cfg, sil_sim_cfg);
 
     std::cout << "  IQ samples: " << result.rx0.size() << "\n";
 

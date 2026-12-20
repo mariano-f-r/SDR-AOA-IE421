@@ -32,9 +32,10 @@ std::vector<std::size_t> rays_hitting_sphere(const std::vector<Ray>& rays,
     return hits;
 }
 SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
-                           double radius_m,
-                           long nrays, const SilReceiverConfig& rx_cfg,
+                           const SilReceiverConfig& rx_cfg,
                            const SilSimulationConfig& sim_cfg) {
+    const double radius_m = sim_cfg.radius_m;
+    const long nrays = sim_cfg.nrays;
     if (!(rx_cfg.fs_hz > 0.0) || !(rx_cfg.duration_s > 0.0) || !(rx_cfg.spacing_m > 0.0) || nrays <= 0) {
         throw std::invalid_argument("fs, duration, spacing and nrays must be positive");
     }
@@ -149,6 +150,17 @@ SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
                                          static_cast<float>(acc1[n].imag() * scale));
     }
     return res;
+}
+
+
+SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
+                           double radius_m,
+                           long nrays, const SilReceiverConfig& rx_cfg,
+                           const SilSimulationConfig& sim_cfg) {
+    SilSimulationConfig cfg = sim_cfg;
+    cfg.radius_m = radius_m;
+    cfg.nrays = nrays;
+    return run_sil_receiver(stations, rx_cfg, cfg);
 }
 
 void write_sink(const std::filesystem::path& path,

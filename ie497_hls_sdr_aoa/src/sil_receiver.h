@@ -51,6 +51,8 @@ struct SilWaveformConfig {
 // Other floating-point settings for the simulation (not the receiver).  Grouped separately
 // from SilReceiverConfig for the same reason.
 struct SilSimulationConfig {
+    double radius_m = 1000.0;       // simulation radius (wavefront placement)
+    long nrays = 4000;              // rays per wavefront
     double fm_deviation_hz = 75e3;  // peak FM deviation
     double band_margin_hz = 100e3;  // keep |f - center| + margin <= fs/2, else drop (would alias)
     double reception_sphere = 0.0;  // reception sphere radius; 0 => Seidel & Rappaport default
@@ -79,6 +81,11 @@ std::vector<std::size_t> rays_hitting_sphere(const std::vector<Ray>& rays,
 // only the two-channel IQ capture; arrival reference angles are reported elsewhere before the
 // sim runs. The receiver's position and array live in `cfg`; `radius_m` is the simulation
 // radius (wavefront placement).
+SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
+                           const SilReceiverConfig& rx_cfg,
+                           const SilSimulationConfig& sim_cfg = {});
+
+// Legacy overload: radius and ray count passed positionally.
 SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
                            double radius_m,
                            long nrays, const SilReceiverConfig& rx_cfg,
