@@ -90,7 +90,6 @@ python scripts/rf_direction_panorama.py `
   --out research/figures/rf_direction_panorama_sil.png
 ~~~
 
-The 5 km run needs building data for that radius if multipath is enabled. Automatic OSM fetching has recently failed because Overpass endpoints returned errors and one endpoint's TLS certificate was rejected by Python. A cached 1 km building file exists for the example location but does not cover the full 5 km region. `--no-buildings` allows a line-of-sight-only run; it disables building multipath.
 
 ## 6. Evidence and known limitations
 
@@ -105,9 +104,11 @@ The 5 km run needs building data for that radius if multipath is enabled. Automa
 ## 7. Potential next steps
 
 1. Expand the geographic datasets used by SILSIM beyond Chicago, including building footprints and terrain elevation, so simulations can cover more locations and model propagation more accurately.
-2. Restore a station-power regression test and align its CMake target with an actual checked-in test source.
-3. Record complete CLI/configuration metadata alongside generated IQ and panorama outputs, including radius, ray count, building source, model settings, and source commit.
-4. For real FM AoA accuracy, collect a repeatable capture with recorded receiver position, antenna baseline orientation, and an independently surveyed transmitter bearing.
+2. Set up raytracing to work on GPU to run many more waves at a time to more comprehensively simulate the incoming radio waves.
+3. Include more comprehensive models of radio wave diffraction and attenuation.
+4. Restore a station-power regression test and align its CMake target with an actual checked-in test source.
+5. Record complete CLI/configuration metadata alongside generated IQ and panorama outputs, including radius, ray count, building source, model settings, and source commit.
+6. For real FM AoA accuracy, collect a repeatable capture with recorded receiver position, antenna baseline orientation, and an independently surveyed transmitter bearing.
 
 ## Conclusion
 
