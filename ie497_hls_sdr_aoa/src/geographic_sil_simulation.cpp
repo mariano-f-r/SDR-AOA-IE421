@@ -49,6 +49,11 @@ void print_help(const char *prog) {
       << "  --fs <hz>         Complex sample rate (default 12.5 MHz).\n"
       << "  --center <hz>     SDR center frequency (default 95.5 MHz).\n"
       << "  --spacing <m>     Antenna spacing (default 0.8318).\n"
+      << "  --waveform-file <path>  Optional file containing waveform data; uses an\n"
+      << "                     arbitrary (more FM-like) waveform instead of synthetic.\n"
+      << "  --waveform-path <path>  Alias for --waveform-file.\n"
+      << "  --waveform <path>       Alias for --waveform-file.\n"
+      << "  --waveform-rate <hz>    Sample rate of the waveform file (default: infer).\n"
       << "  --help         Show this help.\n";
 }
 
@@ -109,6 +114,8 @@ int main(int argc, char **argv) {
   double fs_hz = 12.5e6;
   double center_hz = 95.5e6;
   double spacing_m = 0.8318;
+  std::filesystem::path waveform_file;
+  double waveform_rate = 0.0;
 
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
@@ -173,6 +180,13 @@ int main(int argc, char **argv) {
         spacing_m = parse_required_double(value, "--spacing");
         if (spacing_m <= 0.0)
           throw std::invalid_argument("--spacing must be positive");
+      } else if (arg == "--waveform-file" || arg == "--waveform-path" ||
+                 arg == "--waveform" || arg == "--waveform-file-path") {
+        waveform_file = get_readable_file(value, arg.c_str());
+      } else if (arg == "--waveform-rate" || arg == "--waveform-sample-rate") {
+        waveform_rate = parse_required_double(value, arg.c_str());
+        if (waveform_rate <= 0.0)
+          throw std::invalid_argument("waveform rate must be positive");
       } else {
         std::cerr << "Unknown arg: " << arg << "\n";
         print_help(argv[0]);
@@ -271,6 +285,12 @@ int main(int argc, char **argv) {
   // Antenna array geometry
   sil_rx_cfg.spacing_m = spacing_m;
   sil_rx_cfg.baseline_azimuth_deg = angle;
+  sil_rx_cfg.waveform_file = waveform_file;
+  sil_rx_cfg.waveform_path = waveform_file;
+  sil_rx_cfg.waveform_filename = waveform_file;
+  sil_rx_cfg.input_waveform = waveform_file;
+  sil_rx_cfg.waveform_file_path = waveform_file;
+  sil_rx_cfg.waveform_sample_rate_hz = waveform_rate;
 
   // Reception sphere: 0 uses the Seidel & Rappaport default (distinct from the sim radius).
   sil_rx_cfg.reception_sphere = 0.0;

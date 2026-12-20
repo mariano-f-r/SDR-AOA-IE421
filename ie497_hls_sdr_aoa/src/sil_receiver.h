@@ -37,6 +37,16 @@ struct SilReceiverConfig {
     double reception_sphere = 0.0;  // reception sphere radius; 0 => Seidel & Rappaport default
                                     // (distinct from the simulation radius)
     double target_rms = 0.1;        // output scaled so total RMS (I and Q, both channels) = this
+
+    // Optional: path to a file containing waveform data.  When non-empty, the waveform
+    // generator uses it to produce an arbitrary (more FM-like) waveform instead of the
+    // synthetic two-tone FM.  Several aliases are accepted for convenience.
+    std::filesystem::path waveform_file;
+    std::filesystem::path waveform_path;
+    std::filesystem::path waveform_filename;
+    std::filesystem::path input_waveform;
+    std::filesystem::path waveform_file_path;
+    double waveform_sample_rate_hz = 0.0;  // 0 => infer from file / use cfg.fs_hz
 };
 
 struct SilResult {
