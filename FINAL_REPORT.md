@@ -18,9 +18,9 @@ The detailed FM capture findings remain in [`ie497_hls_sdr_aoa/research/REPORT.m
 
 The FM project's original processing path reads a GNU Radio two-channel capture, isolates FM stations, estimates inter-channel phase, and turns it into a relative AoA. The repository also has a CPU golden reference and an HLS implementation/testbench. Its core AoA relation is based on
 
-\[
-\theta = \arcsin\left(\frac{\Delta\phi c}{2\pi f d}\right),
-\]
+$$
+\theta = \arcsin\left(\frac{\Delta\phi c}{2\pi f d}\right)
+$$
 
 where the phase is measured between the two receive channels and the angle is relative to the antenna baseline convention. The FM project uses a reported 0.8318 m baseline and a provisional sample-rate estimate near 12.5 MHz. Bearings are relative and uncalibrated; the array has a mirror ambiguity. See the FM project's agent guide and research report for measurement caveats.
 
