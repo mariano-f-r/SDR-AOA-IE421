@@ -81,9 +81,7 @@ struct SilSimulationConfig {
     double receiver_height_m = 1.5;          // receiver antenna height above ground (m)
     double default_building_height_m = 40.0; // assumed height when OSM building height == 0
     double penetration_loss_db = 5.0;        // penetration loss through walls (dB)
-    int max_bounces = 2;                     // maximum reflection bounces per ray
-    int max_transmissions = 8;               // maximum wall transmissions per ray
-    double min_power_ratio = 0.01;           // power cutoff as ratio of parent/initial ray power
+    double noise_floor_db = -40.0;           // ray-cutoff & receiver noise floor (dB rel signal)
     int polarization = 0;                    // 0 = TE/s (vertical pol on vertical wall), 1 = TM/p
     std::vector<Building> buildings;         // optional OSM building footprints (empty => LOS only)
 
@@ -100,14 +98,14 @@ struct SilSimulationConfig {
     SilSimulationConfig(double radius_m_, long nrays_, double fm_deviation_hz_,
                         double band_margin_hz_, double reception_sphere_,
                         double target_rms_, double receiver_height_m_,
-                        double penetration_loss_db_, int max_bounces_,
-                        double min_power_ratio_, const SilWaveformConfig& waveform_ = {})
+                        double penetration_loss_db_, double noise_floor_db_,
+                        const SilWaveformConfig& waveform_ = {})
         : radius_m(radius_m_), nrays(nrays_), fm_deviation_hz(fm_deviation_hz_),
           band_margin_hz(band_margin_hz_), reception_sphere(reception_sphere_),
           target_rms(target_rms_), waveform(waveform_),
           receiver_height_m(receiver_height_m_),
-          penetration_loss_db(penetration_loss_db_), max_bounces(max_bounces_),
-          min_power_ratio(min_power_ratio_) {}
+          penetration_loss_db(penetration_loss_db_),
+          noise_floor_db(noise_floor_db_) {}
 };
 
 struct SilResult {

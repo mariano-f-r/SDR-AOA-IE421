@@ -164,15 +164,25 @@ SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
     // signal-to-noise ratio while keeping IQ values in a useful numeric range.
     if (!std::isfinite(sim_cfg.noise_figure_db) || sim_cfg.noise_figure_db < 0.0)
         throw std::invalid_argument("noise figure must be finite and non-negative");
+    if (!std::isfinite(sim_cfg.noise_floor_db) || sim_cfg.noise_floor_db >= 0.0)
+        throw std::invalid_argument("noise floor must be finite and negative (dB)");
     if (!std::isfinite(sim_cfg.target_rms) || sim_cfg.target_rms <= 0.0)
         throw std::invalid_argument("target RMS must be finite and positive");
-    const double noise_power_w = kBoltzmann * kReferenceTemperatureK * rx_cfg.fs_hz *
-                                 std::pow(10.0, sim_cfg.noise_figure_db / 10.0);
+    const double ktb_noise_power_w = kBoltzmann * kReferenceTemperatureK * rx_cfg.fs_hz *
+                                     std::pow(10.0, sim_cfg.noise_figure_db / 10.0);
+    double sig_sumsq = 0.0;
+    for (std::size_t n = 0; n < ns; ++n) sig_sumsq += std::norm(acc0[n]) + std::norm(acc1[n]);
+    const double sig_power_w = sig_sumsq / (2.0 * static_cast<double>(ns) * 50.0);
+    const double floor_noise_power_w =
+        sig_power_w > 0.0 ? sig_power_w * std::pow(10.0, sim_cfg.noise_floor_db / 10.0) : 0.0;
+    const double noise_power_w = std::max(ktb_noise_power_w, floor_noise_power_w);
     const double noise_component_std = std::sqrt(noise_power_w * 50.0 / 2.0);
     std::mt19937_64 rng(0x53494c53494dULL);
     std::normal_distribution<double> noise(0.0, noise_component_std);
-    std::cout << "  receiver noise: " << std::scientific << noise_power_w << " W (kTB, NF="
-              << sim_cfg.noise_figure_db << " dB)\n" << std::defaultfloat;
+    std::cout << "  receiver noise: " << std::scientific << noise_power_w
+              << " W (floor=" << std::defaultfloat << sim_cfg.noise_floor_db
+              << " dB rel signal, kTB=" << std::scientific << ktb_noise_power_w
+              << " W, NF=" << std::defaultfloat << sim_cfg.noise_figure_db << " dB)\n";
     for (std::size_t n = 0; n < ns; ++n) {
         acc0[n] += std::complex<double>(noise(rng), noise(rng));
         acc1[n] += std::complex<double>(noise(rng), noise(rng));
@@ -197,6 +207,7 @@ SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
 
 
 #include <limits>
+#include <map>
 #include <queue>
 
 #include "buildings.h"
@@ -402,7 +413,8 @@ MultipathResult trace_rays_with_multipath(
     }
     const double denom_hits = static_cast<double>(std::max<std::size_t>(1, ref_hits));
     const double initial_ray_power = wavefront.received_power_w / (denom_hits * denom_hits);
-    const double global_min_power = initial_ray_power * sim_cfg.min_power_ratio;
+    const double noise_floor_ratio = std::pow(10.0, sim_cfg.noise_floor_db / 10.0);
+    const double global_min_power = initial_ray_power * noise_floor_ratio;
     const double max_scene_dist = 2.5 * sim_cfg.radius_m;
 
     std::queue<ray_extensions::MultipathRay> ray_queue;
@@ -467,9 +479,7 @@ MultipathResult trace_rays_with_multipath(
             const auto interaction = ray_extensions::spawn_reflection_and_transmission(
                 current, hit_point, closest_t, hit_normal,
                 station.freq_hz, sim_cfg.penetration_loss_db,
-                sim_cfg.min_power_ratio, global_min_power,
-                sim_cfg.max_bounces, sim_cfg.max_transmissions,
-                sim_cfg.polarization);
+                global_min_power, sim_cfg.polarization);
             for (const auto& child : interaction.children) {
                 ray_queue.push(child);
             }
@@ -512,7 +522,7 @@ MultipathResult trace_rays_with_multipath(
             const double delta_d = std::max(0.0, d1 + d_corner_rx - d_tx_m);
             const double v = std::sqrt(2.0 * delta_d / wavelength);
             const double est_power_frac = std::norm(ray_extensions::complex_knife_edge_diffraction(v));
-            if (est_power_frac < sim_cfg.min_power_ratio) continue;
+            if (est_power_frac < noise_floor_ratio) continue;
 
             if (is_segment_blocked(scene, corner, rx_pos, d_tx_m, rx_height, tx_height, &bld, &corner)) {
                 continue;
@@ -524,7 +534,7 @@ MultipathResult trace_rays_with_multipath(
 
             const auto spawned = ray_extensions::spawn_corner_diffraction(
                 corner, rx_pos, tx_pos, sim_cfg.radius_m, station,
-                wavefront.received_power_w, sim_cfg.min_power_ratio);
+                wavefront.received_power_w, noise_floor_ratio);
             for (const auto& dr : spawned) {
                 candidate_corners.push_back(dr);
             }
@@ -611,9 +621,9 @@ SilResult run_sil_receiver_multipath(const std::vector<SilFmStation>& stations,
               << sim_cfg.default_building_height_m << " m)\n";
     std::cout << "  multipath params: rx_h=" << sim_cfg.receiver_height_m
               << " m, pen_loss=" << sim_cfg.penetration_loss_db
-              << " dB, max_bounces=" << sim_cfg.max_bounces
-              << ", min_power_ratio=" << sim_cfg.min_power_ratio
-              << ", pol=" << (sim_cfg.polarization == 0 ? "TE/s" : "TM/p") << "\n";
+              << " dB, noise_floor=" << sim_cfg.noise_floor_db
+              << " dB (no bounce/transmission limit), pol="
+              << (sim_cfg.polarization == 0 ? "TE/s" : "TM/p") << "\n";
 
     const double alpha = rx_cfg.baseline_azimuth_deg * kPi / 180.0;
     const Vec2 baseline = {std::sin(alpha), std::cos(alpha)};
@@ -676,30 +686,94 @@ SilResult run_sil_receiver_multipath(const std::vector<SilFmStation>& stations,
             continue;
         }
 
+        // Exact per-ray excess time delay via sparse baseband tapped-delay line (TDL):
+        //   r_bb_k(t) = exp(j*2*pi*df*t) * sum_i a_i * exp(-j*2*pi*L_{i,k}/lambda) * env(t - dtau_i)
+        // Delaying the unshifted 0 Hz FM envelope avoids linear-interpolation attenuation at
+        // large IF offsets while preserving exact frequency-selective comb fading across the channel.
+        double L_min = std::numeric_limits<double>::max();
+        for (const auto& mr : mp.rays) {
+            const Ray& ray = mr.ray;
+            if (!(ray.power_w > 0.0)) continue;
+            const double L_center = ray.path_m + dot(-1.0 * ray.origin, ray.direction);
+            if (L_center < L_min) L_min = L_center;
+        }
+
+        const std::size_t max_tap = std::min<std::size_t>(ns > 1 ? ns - 1 : 0, 2000);
+        std::map<std::size_t, std::pair<std::complex<double>, std::complex<double>>> taps;
+        double sum_p = 0.0, sum_p_tau = 0.0, sum_p_tau2 = 0.0;
+
+        for (const auto& mr : mp.rays) {
+            const Ray& ray = mr.ray;
+            if (!(ray.power_w > 0.0)) continue;
+            const double amp = std::sqrt(ray.power_w * 50.0);
+            const double L_center = ray.path_m + dot(-1.0 * ray.origin, ray.direction);
+            const double excess_m = std::max(0.0, L_center - L_min);
+            const double dtau_s = excess_m / kSpeedOfLight;
+            const double d_samp = dtau_s * rx_cfg.fs_hz;
+
+            sum_p += ray.power_w;
+            sum_p_tau += ray.power_w * dtau_s;
+            sum_p_tau2 += ray.power_w * dtau_s * dtau_s;
+
+            std::size_t idx0 = static_cast<std::size_t>(std::floor(d_samp));
+            double frac = d_samp - static_cast<double>(idx0);
+            if (idx0 >= max_tap) {
+                idx0 = max_tap;
+                frac = 0.0;
+            }
+
+            std::complex<double> c_ray[2];
+            for (int k = 0; k < 2; ++k) {
+                const double L = ray.path_m + dot(p[k] - ray.origin, ray.direction);
+                const double cycles = std::fmod(L / ray.wavelength_m, 1.0);
+                c_ray[k] = std::polar(amp, ray.phase_rad - 2.0 * kPi * cycles);
+            }
+
+            const double w0 = 1.0 - frac;
+            auto& tap0 = taps[idx0];
+            tap0.first += w0 * c_ray[0];
+            tap0.second += w0 * c_ray[1];
+            if (frac > 1e-12 && idx0 + 1 <= max_tap) {
+                auto& tap1 = taps[idx0 + 1];
+                tap1.first += frac * c_ray[0];
+                tap1.second += frac * c_ray[1];
+            }
+        }
+
+        const double mean_tau = sum_p > 0.0 ? sum_p_tau / sum_p : 0.0;
+        const double rms_spread_s =
+            sum_p > 0.0 ? std::sqrt(std::max(0.0, sum_p_tau2 / sum_p - mean_tau * mean_tau)) : 0.0;
+
         std::cout << "  " << station.callsign << ": d=" << std::fixed << std::setprecision(1)
                   << wavefront.distance_m / 1000.0 << " km, FSPL=" << wavefront.free_space_loss_db
                   << " dB, ITM=" << wavefront.itm_loss_db << " dB ("
                   << (wavefront.used_itm ? "ITM" : "FSPL fallback")
                   << "), horizon=" << wavefront.radio_horizon_m / 1000.0 << " km"
                   << (wavefront.beyond_radio_horizon ? " (beyond)" : " (LOS range)")
+                  << ", delay_spread=" << rms_spread_s * 1e9 << " ns"
+                  << " (" << taps.size() << " taps)"
                   << (used_los_fallback ? " [LOS fallback]" : "") << '\n';
-        std::complex<double> c[2] = {0.0, 0.0};
-        for (const auto& mr : mp.rays) {
-            const Ray& ray = mr.ray;
-            if (!(ray.power_w > 0.0)) continue;
-            const double amp = std::sqrt(ray.power_w * 50.0);
-            for (int k = 0; k < 2; ++k) {
-                const double L = ray.path_m + dot(p[k] - ray.origin, ray.direction);
-                const double cycles = std::fmod(L / ray.wavelength_m, 1.0);
-                c[k] += std::polar(amp, ray.phase_rad - 2.0 * kPi * cycles);
-            }
-        }
 
-        const std::vector<std::complex<float>> waveform =
-            synthesize_station_waveform(station, rx_cfg, static_cast<std::size_t>(station_idx), sim_cfg);
+        const std::vector<std::complex<float>> env =
+            synthesize_station_envelope(station, rx_cfg, static_cast<std::size_t>(station_idx), sim_cfg);
+        const std::complex<double> lo_step = std::polar(1.0, 2.0 * kPi * df / rx_cfg.fs_hz);
+        std::complex<double> lo(1.0, 0.0);
         for (std::size_t n = 0; n < ns; ++n) {
-            acc0[n] += c[0] * std::complex<double>(waveform[n]);
-            acc1[n] += c[1] * std::complex<double>(waveform[n]);
+            std::complex<double> s0(0.0, 0.0), s1(0.0, 0.0);
+            for (const auto& kv : taps) {
+                const std::size_t d = kv.first;
+                if (n < d) continue;
+                const std::complex<double> e(env[n - d]);
+                s0 += kv.second.first * e;
+                s1 += kv.second.second * e;
+            }
+            acc0[n] += s0 * lo;
+            acc1[n] += s1 * lo;
+            lo *= lo_step;
+            if ((n & 4095u) == 4095u) {
+                const double mag = std::abs(lo);
+                if (mag > 0.0) lo /= mag;  // prevent long-run drift
+            }
         }
 
         ++synthesized;
@@ -723,15 +797,25 @@ SilResult run_sil_receiver_multipath(const std::vector<SilFmStation>& stations,
 
     if (!std::isfinite(sim_cfg.noise_figure_db) || sim_cfg.noise_figure_db < 0.0)
         throw std::invalid_argument("noise figure must be finite and non-negative");
+    if (!std::isfinite(sim_cfg.noise_floor_db) || sim_cfg.noise_floor_db >= 0.0)
+        throw std::invalid_argument("noise floor must be finite and negative (dB)");
     if (!std::isfinite(sim_cfg.target_rms) || sim_cfg.target_rms <= 0.0)
         throw std::invalid_argument("target RMS must be finite and positive");
-    const double noise_power_w = kBoltzmann * kReferenceTemperatureK * rx_cfg.fs_hz *
-                                 std::pow(10.0, sim_cfg.noise_figure_db / 10.0);
+    const double ktb_noise_power_w = kBoltzmann * kReferenceTemperatureK * rx_cfg.fs_hz *
+                                     std::pow(10.0, sim_cfg.noise_figure_db / 10.0);
+    double sig_sumsq = 0.0;
+    for (std::size_t n = 0; n < ns; ++n) sig_sumsq += std::norm(acc0[n]) + std::norm(acc1[n]);
+    const double sig_power_w = sig_sumsq / (2.0 * static_cast<double>(ns) * 50.0);
+    const double floor_noise_power_w =
+        sig_power_w > 0.0 ? sig_power_w * std::pow(10.0, sim_cfg.noise_floor_db / 10.0) : 0.0;
+    const double noise_power_w = std::max(ktb_noise_power_w, floor_noise_power_w);
     const double noise_component_std = std::sqrt(noise_power_w * 50.0 / 2.0);
     std::mt19937_64 rng(0x53494c53494dULL);
     std::normal_distribution<double> noise(0.0, noise_component_std);
-    std::cout << "  receiver noise: " << std::scientific << noise_power_w << " W (kTB, NF="
-              << sim_cfg.noise_figure_db << " dB)\n" << std::defaultfloat;
+    std::cout << "  receiver noise: " << std::scientific << noise_power_w
+              << " W (floor=" << std::defaultfloat << sim_cfg.noise_floor_db
+              << " dB rel signal, kTB=" << std::scientific << ktb_noise_power_w
+              << " W, NF=" << std::defaultfloat << sim_cfg.noise_figure_db << " dB)\n";
     for (std::size_t n = 0; n < ns; ++n) {
         acc0[n] += std::complex<double>(noise(rng), noise(rng));
         acc1[n] += std::complex<double>(noise(rng), noise(rng));

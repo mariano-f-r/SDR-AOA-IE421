@@ -181,12 +181,12 @@ struct WallInteractionResult {
 };
 
 // Spawn reflected and transmitted child rays from one wall hit.
+// Termination is governed solely by `noise_floor_power_w` (no bounce/transmission cap).
 // Guarantees: child ray powers NEVER sum to more than incident.ray.power_w.
 inline WallInteractionResult spawn_reflection_and_transmission(
     const MultipathRay& incident, const Vec2& hit_point, double hit_dist_m,
     const Vec2& wall_normal, double freq_hz, double penetration_loss_db,
-    double min_power_ratio, double global_min_power_w,
-    int max_bounces, int max_transmissions, int polarization = 0,
+    double noise_floor_power_w, int polarization = 0,
     double rel_permittivity = kConcreteEpsR, double conductivity_si = -1.0) {
     WallInteractionResult out;
 
@@ -218,9 +218,7 @@ inline WallInteractionResult spawn_reflection_and_transmission(
     const double p_trans = std::min(incident.ray.power_w * raw_trans_frac,
                                     std::max(0.0, incident.ray.power_w - p_refl));
 
-    const double cutoff = std::max(incident.ray.power_w * min_power_ratio, global_min_power_w);
-
-    if (incident.bounce_count < max_bounces && p_refl >= cutoff && p_refl > 0.0) {
+    if (p_refl >= noise_floor_power_w && p_refl > 0.0) {
         Vec2 R = I - (2.0 * dot_IN) * N;
         const double r_norm = norm(R);
         if (r_norm > 1e-12) {
@@ -241,7 +239,7 @@ inline WallInteractionResult spawn_reflection_and_transmission(
         }
     }
 
-    if (incident.transmission_count < max_transmissions && p_trans >= cutoff && p_trans > 0.0) {
+    if (p_trans >= noise_floor_power_w && p_trans > 0.0) {
         MultipathRay transmitted;
         transmitted.ray.origin = hit_point + kWallOffsetM * I;
         transmitted.ray.direction = I;

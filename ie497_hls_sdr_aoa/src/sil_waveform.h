@@ -37,6 +37,14 @@ std::vector<std::complex<float>> load_waveform_from_file(
 // Resolve which waveform file (if any) a waveform config asks for.  Empty if none.
 std::filesystem::path effective_waveform_file(const SilWaveformConfig& cfg);
 
+// Unshifted 0 Hz complex FM baseband envelope (for exact per-ray time-delay synthesis
+// before mixing to the station's IF offset df = freq_hz - center_hz).
+// Default uses realistic US FM broadcast composite MPX modulation: wideband L+R audio,
+// 19 kHz stereo pilot (9%), 38 kHz DSB-SC L-R stereo subcarrier, and 57 kHz RDS (2.5%).
+std::vector<std::complex<float>> synthesize_station_envelope(
+    const SilFmStation& station, const SilReceiverConfig& rx_cfg, std::size_t station_index,
+    const SilSimulationConfig& sim_cfg);
+
 // The station's complex-baseband waveform over the capture, length = round(duration_s * fs).
 std::vector<std::complex<float>> synthesize_station_waveform(
     const SilFmStation& station, const SilReceiverConfig& rx_cfg, std::size_t station_index);

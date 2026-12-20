@@ -63,8 +63,7 @@ void print_help(const char *prog) {
       << "  --receiver-height <m>   Receiver antenna height above ground (default 0).\n"
       << "  --default-building-height <m> Assumed height when OSM omits height (default 40).\n"
       << "  --penetration-loss <dB> Wall penetration loss (default 5 dB).\n"
-      << "  --max-bounces <n>       Max reflection bounces per ray (default 2).\n"
-      << "  --min-power-ratio <r>   Power cutoff as ratio of parent (default 0.01).\n"
+      << "  --noise-floor <dB>      Ray-cutoff & receiver noise floor relative to signal (default -40 dB).\n"
       << "  --polarization <te|tm>  Wall reflection polarization (default te).\n"
       << "  --help         Show this help.\n";
 }
@@ -211,8 +210,7 @@ int main(int argc, char **argv) {
   double receiver_height = 0.0;           // receiver antenna height (m)
   double default_building_height = 40.0;  // fallback height when OSM omits height (m)
   double penetration_loss = 5.0;          // wall penetration loss (dB)
-  int max_bounces = 2;                    // max reflection bounces
-  double min_power_ratio = 0.01;          // power cutoff ratio
+  double noise_floor_db = -40.0;          // ray-cutoff & receiver noise floor (dB rel signal)
   int polarization = 0;                   // 0 = TE/s, 1 = TM/p
 
   for (int i = 1; i < argc; ++i) {
@@ -302,13 +300,10 @@ int main(int argc, char **argv) {
         penetration_loss = parse_required_double(value, "--penetration-loss");
         if (penetration_loss < 0.0)
           throw std::invalid_argument("penetration loss must be non-negative");
-      } else if (arg == "--max-bounces") {
-        max_bounces =
-            static_cast<int>(parse_non_negative_int(value, "--max-bounces"));
-      } else if (arg == "--min-power-ratio") {
-        min_power_ratio = parse_required_double(value, "--min-power-ratio");
-        if (min_power_ratio <= 0.0 || min_power_ratio >= 1.0)
-          throw std::invalid_argument("min power ratio must be in (0, 1)");
+      } else if (arg == "--noise-floor") {
+        noise_floor_db = parse_required_double(value, "--noise-floor");
+        if (noise_floor_db >= 0.0)
+          throw std::invalid_argument("noise floor must be negative (dB)");
       } else if (arg == "--polarization") {
         const std::string pol = value;
         if (pol == "te" || pol == "TE" || pol == "s" || pol == "0") {
@@ -431,7 +426,7 @@ int main(int argc, char **argv) {
 
   SilSimulationConfig sil_sim_cfg(
       radius, nrays, 75e3, 100e3, 0.0, 0.1,
-      receiver_height, penetration_loss, max_bounces, min_power_ratio,
+      receiver_height, penetration_loss, noise_floor_db,
       SilWaveformConfig(waveform_file, waveform_rate));
   sil_sim_cfg.default_building_height_m = default_building_height;
   sil_sim_cfg.polarization = polarization;

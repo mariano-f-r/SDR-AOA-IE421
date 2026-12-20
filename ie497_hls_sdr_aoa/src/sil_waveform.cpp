@@ -5,6 +5,7 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -267,6 +268,103 @@ std::vector<std::complex<float>> synthesize_station_waveform(
     return synthesize_station_waveform(station, rx_cfg, station_index, sim_cfg);
 }
 
+std::vector<std::complex<float>> synthesize_station_envelope(
+    const SilFmStation& station, const SilReceiverConfig& rx_cfg, std::size_t station_index,
+    const SilSimulationConfig& sim_cfg) {
+    if (!(rx_cfg.fs_hz > 0.0) || !(rx_cfg.duration_s > 0.0)) {
+        throw std::invalid_argument("fs and duration must be positive for waveform synthesis");
+    }
+    const std::filesystem::path wf = effective_waveform_file(sim_cfg.waveform);
+    if (!wf.empty()) {
+        // Return the supplied waveform shifted back to 0 Hz so per-ray delay applies cleanly
+        // without attenuating high IF offsets.
+        SilReceiverConfig zero_if = rx_cfg;
+        zero_if.center_hz = station.freq_hz;
+        double sr = sim_cfg.waveform.waveform_sample_rate_hz;
+        auto samples = load_waveform_from_file(wf, &sr);
+        if (sr == 0.0) sr = sim_cfg.waveform.waveform_sample_rate_hz;
+        const bool real_mod = file_is_real_modulation(wf);
+        return synthesize_from_complex_samples(station, zero_if, station_index, samples, sr, real_mod, sim_cfg);
+    }
+
+    // Realistic US FM broadcast composite MPX modulation:
+    //   - L+R mono program audio: multi-harmonic speech/music-like sum (0.3-13.5 kHz)
+    //   - 19 kHz stereo pilot tone: 9% of peak deviation (FCC 47 CFR 73.322)
+    //   - L-R stereo DSB-SC subcarrier at 38 kHz (phase-locked 2 * 19 kHz)
+    //   - RDS/RBDS subcarrier at 57 kHz (phase-locked 3 * 19 kHz, ~2.5% deviation)
+    const std::size_t ns = static_cast<std::size_t>(std::llround(rx_cfg.duration_s * rx_cfg.fs_hz));
+    const double fs = rx_cfg.fs_hz;
+    const double fm_dev = sim_cfg.fm_deviation_hz;
+    const double seed = static_cast<double>(station_index + 1);
+
+    // Distinct per-station harmonic audio frequencies & phases.
+    constexpr int kAudioTones = 6;
+    double l_freqs[kAudioTones], r_freqs[kAudioTones];
+    double l_phases[kAudioTones], r_phases[kAudioTones];
+    const double base_l = 220.0 + 47.0 * std::fmod(seed * 7.0, 13.0);
+    const double base_r = 260.0 + 53.0 * std::fmod(seed * 11.0, 13.0);
+    const double mults[kAudioTones] = {1.0, 1.5, 2.3, 4.1, 7.6, 13.2};
+    const double amps[kAudioTones]  = {0.30, 0.24, 0.18, 0.13, 0.09, 0.06};
+    for (int i = 0; i < kAudioTones; ++i) {
+        l_freqs[i] = std::min(14000.0, base_l * mults[i]);
+        r_freqs[i] = std::min(14000.0, base_r * mults[i]);
+        l_phases[i] = std::fmod(seed * (1.73 + 0.91 * i), 2.0 * kPi);
+        r_phases[i] = std::fmod(seed * (2.41 + 1.13 * i), 2.0 * kPi);
+    }
+
+    constexpr double kPilotHz = 19000.0;
+    constexpr double kPilotAmp = 0.09;
+    constexpr double kStereoAmp = 0.42;
+    constexpr double kMonoAmp = 0.44;
+    constexpr double kRdsAmp = 0.025;
+    constexpr double kRdsBitRateHz = 1187.5;  // exact RDS symbol rate (57 kHz / 48)
+    const std::uint32_t rds_seed = static_cast<std::uint32_t>(0x9e3779b9u * (station_index + 1u));
+
+    const double phase_step_scale = 2.0 * kPi * fm_dev / fs;
+    double inst_phase = 0.0;
+    std::vector<std::complex<float>> s(ns);
+
+    for (std::size_t n = 0; n < ns; ++n) {
+        const double t = static_cast<double>(n) / fs;
+
+        // Slow loudness/envelope variation (speech/music cadence).
+        const double env_l = 0.65 + 0.35 * std::sin(2.0 * kPi * (2.1 + 0.37 * std::fmod(seed, 5.0)) * t + 0.4 * seed);
+        const double env_r = 0.65 + 0.35 * std::sin(2.0 * kPi * (2.7 + 0.29 * std::fmod(seed, 7.0)) * t + 1.1 * seed);
+
+        double left = 0.0, right = 0.0;
+        for (int i = 0; i < kAudioTones; ++i) {
+            left  += amps[i] * std::sin(2.0 * kPi * l_freqs[i] * t + l_phases[i]);
+            right += amps[i] * std::sin(2.0 * kPi * r_freqs[i] * t + r_phases[i]);
+        }
+        left  *= env_l;
+        right *= env_r;
+
+        const double mono = 0.5 * (left + right);
+        const double diff = 0.5 * (left - right);
+
+        const double w_pilot = 2.0 * kPi * kPilotHz * t;
+        const double pilot = std::sin(w_pilot);
+        const double stereo_sc = std::sin(2.0 * w_pilot);
+        const double rds_sc = std::sin(3.0 * w_pilot);
+
+        // Deterministic differential-like BPSK RDS symbol stream at 1187.5 bps.
+        const std::uint32_t sym = static_cast<std::uint32_t>(t * kRdsBitRateHz);
+        std::uint32_t h = sym ^ rds_seed;
+        h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15;
+        const double rds_bit = (h & 1u) ? 1.0 : -1.0;
+
+        const double mpx = std::clamp(
+            kMonoAmp * mono + kPilotAmp * pilot + kStereoAmp * diff * stereo_sc + kRdsAmp * rds_bit * rds_sc,
+            -1.0, 1.0);
+
+        inst_phase += phase_step_scale * mpx;
+        if (inst_phase > kPi) inst_phase -= 2.0 * kPi;
+        else if (inst_phase < -kPi) inst_phase += 2.0 * kPi;
+        s[n] = std::polar(1.0f, static_cast<float>(inst_phase));
+    }
+    return s;
+}
+
 std::vector<std::complex<float>> synthesize_station_waveform(
     const SilFmStation& station, const SilReceiverConfig& rx_cfg, std::size_t station_index,
     const SilSimulationConfig& sim_cfg) {
@@ -279,23 +377,15 @@ std::vector<std::complex<float>> synthesize_station_waveform(
         return synthesize_from_complex_samples(station, rx_cfg, station_index, samples, sr, real_mod, sim_cfg);
     }
 
-    if (!(rx_cfg.fs_hz > 0.0) || !(rx_cfg.duration_s > 0.0)) {
-        throw std::invalid_argument("fs and duration must be positive for waveform synthesis");
-    }
-    const std::size_t ns = static_cast<std::size_t>(std::llround(rx_cfg.duration_s * rx_cfg.fs_hz));
+    auto env = synthesize_station_envelope(station, rx_cfg, station_index, sim_cfg);
     const double df = station.freq_hz - rx_cfg.center_hz;
-    const double fa = 400.0 + 37.0 * static_cast<double>(station_index);
-    const double fb = 1100.0 + 91.0 * static_cast<double>(station_index);
-    const double Aa = 0.35, Ab = 0.15;
-    std::vector<std::complex<float>> s(ns);
+    const std::size_t ns = env.size();
     for (std::size_t n = 0; n < ns; ++n) {
-        const double t = static_cast<double>(n) / rx_cfg.fs_hz;
         const double carrier = 2.0 * kPi * std::fmod(df * static_cast<double>(n) / rx_cfg.fs_hz, 1.0);
-        const double fm = sim_cfg.fm_deviation_hz *
-                          (Aa * std::sin(2.0 * kPi * fa * t) / fa + Ab * std::sin(2.0 * kPi * fb * t) / fb);
-        s[n] = std::polar(1.0f, static_cast<float>(carrier + fm));
+        const std::complex<float> lo(static_cast<float>(std::cos(carrier)), static_cast<float>(std::sin(carrier)));
+        env[n] *= lo;
     }
-    return s;
+    return env;
 }
 
 std::vector<std::complex<float>> synthesize_station_waveform(
