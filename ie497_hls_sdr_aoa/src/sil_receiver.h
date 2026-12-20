@@ -17,7 +17,6 @@
 #include <complex>
 #include <cstddef>
 #include <filesystem>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -75,6 +74,10 @@ struct SilSimulationConfig {
     double reception_sphere = 0.0;  // reception sphere radius; 0 => Seidel & Rappaport default
                                     // (distinct from the simulation radius)
     double target_rms = 0.1;        // output scaled so total RMS (I and Q, both channels) = this
+    double noise_figure_db = 6.0;    // receiver noise figure for kTB noise floor
+
+    SilWaveformConfig waveform;     // modulation source settings
+
     double receiver_height_m = 1.5;          // receiver antenna height above ground (m)
     double default_building_height_m = 10.0; // assumed height when OSM building height == 0
     double penetration_loss_db = 5.0;        // penetration loss through walls (dB)
@@ -83,8 +86,6 @@ struct SilSimulationConfig {
     double min_power_ratio = 0.01;           // power cutoff as ratio of parent/initial ray power
     int polarization = 0;                    // 0 = TE/s (vertical pol on vertical wall), 1 = TM/p
     std::vector<Building> buildings;         // optional OSM building footprints (empty => LOS only)
-
-    SilWaveformConfig waveform;     // modulation source settings
 
     SilSimulationConfig() = default;
     SilSimulationConfig(double radius_m_, long nrays_,
@@ -103,9 +104,10 @@ struct SilSimulationConfig {
                         double min_power_ratio_, const SilWaveformConfig& waveform_ = {})
         : radius_m(radius_m_), nrays(nrays_), fm_deviation_hz(fm_deviation_hz_),
           band_margin_hz(band_margin_hz_), reception_sphere(reception_sphere_),
-          target_rms(target_rms_), receiver_height_m(receiver_height_m_),
+          target_rms(target_rms_), waveform(waveform_),
+          receiver_height_m(receiver_height_m_),
           penetration_loss_db(penetration_loss_db_), max_bounces(max_bounces_),
-          min_power_ratio(min_power_ratio_), waveform(waveform_) {}
+          min_power_ratio(min_power_ratio_) {}
 };
 
 struct SilResult {
@@ -122,12 +124,9 @@ double default_reception_sphere_m(double wavefront_radius_m, long nrays);
 // `reception_sphere` and that are heading toward it.
 std::vector<std::size_t> rays_hitting_sphere(const std::vector<Ray>& rays,
                                              double reception_sphere);
-
-// Throws std::invalid_argument on a bad config. Iterates over each SilFmStation, derives its
-// wavefront and rays in place, traces them, and sums the IQ at the two antennas. Produces
-// only the two-channel IQ capture; arrival reference angles are reported elsewhere before the
-// sim runs. The receiver's position and array live in `cfg`; `radius_m` is the simulation
-// radius (wavefront placement).
+// Throws std::invalid_argument on a bad config. Builds attenuated rays for each station,
+// synthesizes the configured waveform, and sums both antenna channels. Receiver geometry
+// and SDR settings live in rx_cfg; propagation, waveform, and noise settings live in sim_cfg.
 SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
                            const SilReceiverConfig& rx_cfg,
                            const SilSimulationConfig& sim_cfg = {});

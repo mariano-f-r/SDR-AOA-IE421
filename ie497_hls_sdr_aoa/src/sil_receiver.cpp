@@ -3,20 +3,207 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdint>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
-#include <limits>
-#include <queue>
+#include <random>
 #include <stdexcept>
 
-#include "buildings.h"
-#include "rays_extensions.h"
 #include "sil_waveform.h"
 
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
+constexpr double kBoltzmann = 1.380649e-23;
+constexpr double kReferenceTemperatureK = 290.0;
+
+}  // namespace
+
+namespace {
+SilResult run_sil_receiver_multipath(const std::vector<SilFmStation>& stations,
+                                     const SilReceiverConfig& rx_cfg,
+                                     const SilSimulationConfig& sim_cfg,
+                                     double reception_sphere);
+}  // namespace
+
+double default_reception_sphere_m(double wavefront_radius_m, long nrays) {
+    const double spacing = wavefront_radius_m * std::sqrt(kPi / static_cast<double>(nrays));
+    return spacing / std::sqrt(3.0);
+}
+
+std::vector<std::size_t> rays_hitting_sphere(const std::vector<Ray>& rays,
+                                             double reception_sphere) {
+    std::vector<std::size_t> hits;
+    for (std::size_t i = 0; i < rays.size(); ++i) {
+        const Ray& r = rays[i];
+        const double t = -dot(r.origin, r.direction);  // distance along the ray to closest approach
+        if (t <= 0.0) continue;                        // moving away from the receiver
+        if (norm(r.origin + t * r.direction) <= reception_sphere) hits.push_back(i);
+    }
+    return hits;
+}
+SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
+                           const SilReceiverConfig& rx_cfg,
+                           const SilSimulationConfig& sim_cfg) {
+    const double radius_m = sim_cfg.radius_m;
+    const long nrays = sim_cfg.nrays;
+    if (!(rx_cfg.fs_hz > 0.0) || !(rx_cfg.duration_s > 0.0) || !(rx_cfg.spacing_m > 0.0) || nrays <= 0) {
+        throw std::invalid_argument("fs, duration, spacing and nrays must be positive");
+    }
+
+    SilResult res;
+    const std::size_t ns = static_cast<std::size_t>(std::llround(rx_cfg.duration_s * rx_cfg.fs_hz));
+    if (ns == 0) throw std::invalid_argument("capture has zero samples");
+    if (stations.empty()) {
+        res.rx0.assign(ns, {}); res.rx1.assign(ns, {});
+        return res;
+    }
+
+    // The reception sphere sits at the center of the simulation sphere (the receiver's
+    // position); rays passing within it count as reaching the receiver, making ray tracing
+    // feasible. Its radius is the Seidel & Rappaport default unless the config overrides it.
+    const double reception_sphere = sim_cfg.reception_sphere > 0.0
+                                        ? sim_cfg.reception_sphere
+                                        : default_reception_sphere_m(radius_m, nrays);
+    std::cout << "  reception sphere: " << reception_sphere << " m\n";
+    if (reception_sphere < rx_cfg.spacing_m) {
+        std::cerr << "warning: reception sphere radius is smaller than the antenna spacing\n";
+    }
+    if (!sim_cfg.buildings.empty()) {
+        return run_sil_receiver_multipath(stations, rx_cfg, sim_cfg, reception_sphere);
+    }
+
+    // Array geometry: baseline unit vector from compass azimuth (0 = north, +90 = east).
+    const double alpha = rx_cfg.baseline_azimuth_deg * kPi / 180.0;
+    const Vec2 baseline = {std::sin(alpha), std::cos(alpha)};
+    const Vec2 p[2] = {(-0.5 * rx_cfg.spacing_m) * baseline, (0.5 * rx_cfg.spacing_m) * baseline};
+
+    std::vector<std::complex<double>> acc0(ns), acc1(ns);
+    int station_idx = 0;
+
+    std::vector<std::string> dropped;
+    std::size_t synthesized = 0;
+
+    // Ray trace: iterate over the stations, deriving each station's wavefront and rays in
+    // place. The station is the driver, so no parallel vector / index link is needed.
+    for (const SilFmStation& station : stations) {
+        const double df = station.freq_hz - rx_cfg.center_hz;  // baseband offset
+
+        if (std::fabs(df) + sim_cfg.band_margin_hz > 0.5 * rx_cfg.fs_hz) {
+            dropped.push_back(station.callsign + ": outside the capture band (would alias)");
+            continue;
+        }
+
+        const Wavefront wavefront = make_wavefront(station, rx_cfg.lat, rx_cfg.lon);
+        // A transmitter inside the scene has no wavefront to place at an edge: radiate it as a
+        // point source over the whole circle. A transmitter outside the scene arrives as the
+        // tangent-arc wavefront at the sim boundary.
+        const std::vector<Ray> rays =
+            wavefront.distance_m <= radius_m
+                ? rays_around_transmitter(wavefront, rx_cfg.lat, rx_cfg.lon, nrays,
+                                          reception_sphere)
+                : rays_on_arc(wavefront, rx_cfg.lat, rx_cfg.lon, radius_m, nrays,
+                              reception_sphere);
+        const bool has_hits = std::any_of(rays.begin(), rays.end(),
+                                         [](const Ray& ray) { return ray.power_w > 0.0; });
+        if (!has_hits) {
+            dropped.push_back(station.callsign + ": no rays hit the reception sphere");
+            continue;
+        }
+
+        // Sum each hitting ray's contribution per antenna. A ray carries the station's
+        // waveform delayed by its path; the carrier phase is -2*pi*L/lambda (L = distance
+        // traveled from the launch plane to the antenna). Differences in envelope delay
+        // between rays (ns) are negligible against the audio rate, so the waveform is shared
+        // and only the complex coefficient differs per antenna. Reflections with long delays
+        // will need per-ray delayed waveforms.
+        std::cout << "  " << station.callsign << ": " << std::fixed << std::setprecision(1)
+                  << "range=" << wavefront.distance_m / 1000.0 << " km, FSPL="
+                  << wavefront.free_space_loss_db << " dB, ITM=" << wavefront.itm_loss_db
+                  << " dB" << (wavefront.used_itm ? " (area mode)" : " (FSPL fallback)")
+                  << ", radio horizon=" << wavefront.radio_horizon_m / 1000.0 << " km"
+                  << (wavefront.beyond_radio_horizon ? " (beyond)" : " (LOS range)") << '\n';
+        std::complex<double> c[2] = {0.0, 0.0};
+        for (const Ray& ray : rays) {
+            if (!(ray.power_w > 0.0)) continue;
+            // Power and attenuation were assigned during wavefront/ray construction;
+            // receiver synthesis uses only the per-ray received power and geometry.
+            const double amp = std::sqrt(ray.power_w * 50.0);
+            for (int k = 0; k < 2; ++k) {
+                const double L = dot(p[k] - ray.origin, ray.direction);
+                const double cycles = std::fmod(L / ray.wavelength_m, 1.0);
+                c[k] += std::polar(amp, ray.phase_rad - 2.0 * kPi * cycles);
+            }
+        }
+
+        // Station waveform: complex-baseband FM with two synthetic audio tones (generated by
+        // sil_waveform). Phase-shared across antennas; the receiver multiplies it by each
+        // antenna's coefficient c[k], so the inter-antenna phase lives in c[k], not here.
+        const std::vector<std::complex<float>> waveform =
+            synthesize_station_waveform(station, rx_cfg, static_cast<std::size_t>(station_idx), sim_cfg);
+        for (std::size_t n = 0; n < ns; ++n) {
+            acc0[n] += c[0] * std::complex<double>(waveform[n]);
+            acc1[n] += c[1] * std::complex<double>(waveform[n]);
+        }
+
+        ++synthesized;
+        ++station_idx;
+    }
+
+    // Summary (out of band; the returned value is just the IQ). The per-station ideal
+    // arrival angle is reported by the caller before the sim runs.
+    std::cout << "  synthesized stations: " << synthesized << "\n"
+              << "  dropped stations: " << dropped.size() << "\n";
+    if (!dropped.empty()) {
+        std::cout << "\nDropped stations:\n";
+        for (const auto& dropped_station : dropped) std::cout << "  " << dropped_station << '\n';
+    }
+
+    // Add independent receiver thermal noise after propagation, with kTB and the
+    // configured noise figure. A common output scale preserves station ratios and
+    // signal-to-noise ratio while keeping IQ values in a useful numeric range.
+    if (!std::isfinite(sim_cfg.noise_figure_db) || sim_cfg.noise_figure_db < 0.0)
+        throw std::invalid_argument("noise figure must be finite and non-negative");
+    if (!std::isfinite(sim_cfg.target_rms) || sim_cfg.target_rms <= 0.0)
+        throw std::invalid_argument("target RMS must be finite and positive");
+    const double noise_power_w = kBoltzmann * kReferenceTemperatureK * rx_cfg.fs_hz *
+                                 std::pow(10.0, sim_cfg.noise_figure_db / 10.0);
+    const double noise_component_std = std::sqrt(noise_power_w * 50.0 / 2.0);
+    std::mt19937_64 rng(0x53494c53494dULL);
+    std::normal_distribution<double> noise(0.0, noise_component_std);
+    std::cout << "  receiver noise: " << std::scientific << noise_power_w << " W (kTB, NF="
+              << sim_cfg.noise_figure_db << " dB)\n" << std::defaultfloat;
+    for (std::size_t n = 0; n < ns; ++n) {
+        acc0[n] += std::complex<double>(noise(rng), noise(rng));
+        acc1[n] += std::complex<double>(noise(rng), noise(rng));
+    }
+
+    double sumsq = 0.0;
+    for (std::size_t n = 0; n < ns; ++n) sumsq += std::norm(acc0[n]) + std::norm(acc1[n]);
+    const double rms = std::sqrt(sumsq / (2.0 * static_cast<double>(ns)) / 2.0);  // per I/Q component
+    const double scale = rms > 0.0 ? sim_cfg.target_rms / rms : 1.0;
+    std::cout << "  output scale: " << scale << "\n";
+
+    res.rx0.resize(ns);
+    res.rx1.resize(ns);
+    for (std::size_t n = 0; n < ns; ++n) {
+        res.rx0[n] = std::complex<float>(static_cast<float>(acc0[n].real() * scale),
+                                         static_cast<float>(acc0[n].imag() * scale));
+        res.rx1[n] = std::complex<float>(static_cast<float>(acc1[n].real() * scale),
+                                         static_cast<float>(acc1[n].imag() * scale));
+    }
+    return res;
+}
+
+
+#include <limits>
+#include <queue>
+
+#include "buildings.h"
+#include "rays_extensions.h"
+
+namespace {
+
 constexpr double kCornerSkipEpsM = 1e-3;
 constexpr int kMaxCornerDiffractionPerStation = 256;
 
@@ -72,7 +259,7 @@ BuildingScene build_scene(const std::vector<Building>& raw_buildings,
             const Vec2& q = b.polygon[(i + 1) % n];
             const Vec2 edge = q - p;
             const double len = norm(edge);
-            if (len < 1e-6) continue;  // skip closing duplicate vertex
+            if (len < 1e-6) continue;
 
             WallEdge we;
             we.a = p;
@@ -89,7 +276,6 @@ BuildingScene build_scene(const std::vector<Building>& raw_buildings,
     return scene;
 }
 
-// Fast slab-method ray vs 2D AABB overlap test for t in [t_min, t_max].
 inline bool ray_hits_aabb(const Vec2& origin, const Vec2& inv_dir,
                           const PreprocessedBuilding& b,
                           double t_min, double t_max) {
@@ -114,7 +300,6 @@ inline Vec2 safe_inv_dir(const Vec2& dir) {
     };
 }
 
-// 2D ray-segment intersection returning parametric t along unit vector `dir`.
 inline bool ray_segment_t(const Vec2& origin, const Vec2& dir,
                           const Vec2& seg_a, const Vec2& seg_b,
                           double t_min, double t_max, double& t_out) {
@@ -140,9 +325,6 @@ inline double los_height_at_dist(double dist_from_rx_m, double d_tx_m,
     return rx_height_m + (tx_height_m - rx_height_m) * frac;
 }
 
-// Check if any blocking building strictly intersects the segment a -> b.
-// Optional `skip_building` + `skip_point` skips only edges touching the corner itself,
-// so a building can still self-shadow its own back corners.
 bool is_segment_blocked(const BuildingScene& scene,
                         const Vec2& a, const Vec2& b,
                         double d_tx_m, double rx_height_m, double tx_height_m,
@@ -190,56 +372,60 @@ struct MultipathStats {
 };
 
 struct MultipathResult {
-    std::vector<Ray> rays;
+    std::vector<ray_extensions::MultipathRay> rays;
     MultipathStats stats;
 };
 
-// Trace rays with ITU-R P.2040 Fresnel reflections, wall transmission (with strict
-// child <= parent power conservation), height-aware blocking, rooftop knife-edge loss,
-// and single-corner complex knife-edge diffraction.
 MultipathResult trace_rays_with_multipath(
     const std::vector<Ray>& initial_rays,
+    const Wavefront& wavefront,
     const BuildingScene& scene,
     const Vec2& rx_pos,
     const Vec2& tx_pos,
-    double d_tx_m,
     double reception_sphere_m,
-    const SilFmStation& station,
     const SilSimulationConfig& sim_cfg) {
     MultipathResult result;
     if (initial_rays.empty()) return result;
 
+    const SilFmStation& station = wavefront.station;
+    const double d_tx_m = wavefront.distance_m;
     const double rx_height = sim_cfg.receiver_height_m;
     const double tx_height = station.haat_m > 0.0 ? station.haat_m : rx_height;
     const double wavelength = station.wavelength_m;
-    const double initial_ray_power = station.erp_w / static_cast<double>(sim_cfg.nrays);
+
+    std::size_t ref_hits = 0;
+    for (const Ray& r : initial_rays) {
+        const double t = -dot(r.origin, r.direction);
+        if (t > 0.0 && norm(r.origin + t * r.direction) <= reception_sphere_m) ++ref_hits;
+    }
+    const double denom_hits = static_cast<double>(std::max<std::size_t>(1, ref_hits));
+    const double initial_ray_power = wavefront.received_power_w / (denom_hits * denom_hits);
     const double global_min_power = initial_ray_power * sim_cfg.min_power_ratio;
     const double max_scene_dist = 2.5 * sim_cfg.radius_m;
 
-    std::queue<Ray> ray_queue;
-    for (Ray ray : initial_rays) {
-        ray.power_W_Hz = ray.power_w;
-        ray.bounce_count = 0;
-        ray.transmission_count = 0;
-        ray.is_diffracted = false;
-        ray_queue.push(ray);
+    std::queue<ray_extensions::MultipathRay> ray_queue;
+    for (const Ray& r : initial_rays) {
+        ray_extensions::MultipathRay mr;
+        mr.ray = r;
+        mr.ray.power_w = initial_ray_power;
+        mr.ray.wavelength_m = wavelength;
+        mr.power_W_Hz = initial_ray_power;
+        ray_queue.push(mr);
     }
 
     while (!ray_queue.empty()) {
-        Ray current = ray_queue.front();
+        ray_extensions::MultipathRay current = ray_queue.front();
         ray_queue.pop();
 
-        if (current.power_w < global_min_power) continue;
+        if (current.ray.power_w < global_min_power) continue;
 
-        // Distance along ray to closest approach to the reception sphere centered at origin.
-        const double t_ca = -dot(current.origin, current.direction);
+        const double t_ca = -dot(current.ray.origin, current.ray.direction);
         const bool hits_sphere =
-            t_ca > 0.0 && norm(current.origin + t_ca * current.direction) <= reception_sphere_m;
+            t_ca > 0.0 && norm(current.ray.origin + t_ca * current.ray.direction) <= reception_sphere_m;
 
-        // Limit wall search to before the reception sphere if the ray reaches it.
         const double t_max = hits_sphere ? t_ca : max_scene_dist;
         const double t_min = ray_extensions::kWallOffsetM;
-        const Vec2 inv_dir = safe_inv_dir(current.direction);
+        const Vec2 inv_dir = safe_inv_dir(current.ray.direction);
 
         double closest_t = t_max;
         const PreprocessedBuilding* hit_building = nullptr;
@@ -247,28 +433,26 @@ MultipathResult trace_rays_with_multipath(
         double worst_rooftop_v = -10.0;
 
         for (const PreprocessedBuilding& bld : scene.buildings) {
-            if (!ray_hits_aabb(current.origin, inv_dir, bld, t_min, closest_t)) continue;
+            if (!ray_hits_aabb(current.ray.origin, inv_dir, bld, t_min, closest_t)) continue;
 
             for (const WallEdge& edge : bld.edges) {
                 double t = 0.0;
-                if (!ray_segment_t(current.origin, current.direction,
+                if (!ray_segment_t(current.ray.origin, current.ray.direction,
                                    edge.a, edge.b, t_min, closest_t, t)) {
                     continue;
                 }
-                const Vec2 hit_pt = current.origin + t * current.direction;
+                const Vec2 hit_pt = current.ray.origin + t * current.ray.direction;
                 const double dist_from_rx = norm(hit_pt);
                 const double los_h = los_height_at_dist(dist_from_rx, d_tx_m, rx_height, tx_height);
 
                 if (bld.height_m > los_h) {
-                    // Blocking wall hit strictly closer than previous hits.
                     closest_t = t;
                     hit_building = &bld;
                     hit_normal = edge.normal;
                 } else {
-                    // Ray clears the rooftop: track grazing knife-edge parameter v.
                     const double d2 = std::max(dist_from_rx, 1.0);
                     const double d1 = std::max(d_tx_m - dist_from_rx, 1.0);
-                    const double h_obs = bld.height_m - los_h;  // <= 0 (clear)
+                    const double h_obs = bld.height_m - los_h;
                     const double v = ray_extensions::rooftop_diffraction_v(h_obs, d1, d2, wavelength);
                     if (v > worst_rooftop_v) worst_rooftop_v = v;
                 }
@@ -276,31 +460,29 @@ MultipathResult trace_rays_with_multipath(
         }
 
         if (hit_building != nullptr) {
-            // Spawn reflected + transmitted children with strict parent power conservation.
             ++result.stats.wall_interactions;
-            const Vec2 hit_point = current.origin + closest_t * current.direction;
+            const Vec2 hit_point = current.ray.origin + closest_t * current.ray.direction;
             const auto interaction = ray_extensions::spawn_reflection_and_transmission(
                 current, hit_point, closest_t, hit_normal,
                 station.freq_hz, sim_cfg.penetration_loss_db,
                 sim_cfg.min_power_ratio, global_min_power,
                 sim_cfg.max_bounces, sim_cfg.max_transmissions,
                 sim_cfg.polarization);
-            for (const Ray& child : interaction.children) {
+            for (const auto& child : interaction.children) {
                 ray_queue.push(child);
             }
             continue;
         }
 
         if (hits_sphere) {
-            // Apply worst rooftop grazing knife-edge loss if the ray passed close over a roof.
             if (worst_rooftop_v > -0.78) {
                 const std::complex<double> F =
                     ray_extensions::complex_knife_edge_diffraction(worst_rooftop_v);
-                current.power_w *= std::norm(F);
-                current.power_W_Hz = current.power_w;
-                current.phase_rad += std::arg(F);
+                current.ray.power_w *= std::norm(F);
+                current.power_W_Hz = current.ray.power_w;
+                current.ray.phase_rad += std::arg(F);
                 ++result.stats.rooftop_grazing_rays;
-                if (current.power_w < global_min_power) continue;
+                if (current.ray.power_w < global_min_power) continue;
             }
 
             if (current.bounce_count == 0 && current.transmission_count == 0) {
@@ -314,9 +496,7 @@ MultipathResult trace_rays_with_multipath(
         }
     }
 
-    // Single-corner diffraction: evaluate each unique building corner once per station.
-    // Spawn a diffracted ray only if the corner is lit by the station AND visible from rx.
-    std::vector<Ray> candidate_corners;
+    std::vector<ray_extensions::MultipathRay> candidate_corners;
     for (const PreprocessedBuilding& bld : scene.buildings) {
         for (const Vec2& corner : bld.corners) {
             const double d_corner_rx = norm(corner - rx_pos);
@@ -324,16 +504,14 @@ MultipathResult trace_rays_with_multipath(
                 continue;
             }
             const double los_h = los_height_at_dist(d_corner_rx, d_tx_m, rx_height, tx_height);
-            if (bld.height_m <= los_h) continue;  // ray clears roof; not a vertical side edge
+            if (bld.height_m <= los_h) continue;
 
-            // Quick knife-edge power filter before running occlusion checks.
             const double d1 = norm(corner - tx_pos);
             const double delta_d = std::max(0.0, d1 + d_corner_rx - d_tx_m);
             const double v = std::sqrt(2.0 * delta_d / wavelength);
             const double est_power_frac = std::norm(ray_extensions::complex_knife_edge_diffraction(v));
             if (est_power_frac < sim_cfg.min_power_ratio) continue;
 
-            // Corner must be visible from receiver AND lit by the station.
             if (is_segment_blocked(scene, corner, rx_pos, d_tx_m, rx_height, tx_height, &bld, &corner)) {
                 continue;
             }
@@ -342,18 +520,18 @@ MultipathResult trace_rays_with_multipath(
                 continue;
             }
 
-            std::vector<Ray> spawned = ray_extensions::spawn_corner_diffraction(
-                corner, rx_pos, tx_pos, sim_cfg.radius_m, station, sim_cfg.min_power_ratio);
-            for (const Ray& dr : spawned) {
+            const auto spawned = ray_extensions::spawn_corner_diffraction(
+                corner, rx_pos, tx_pos, sim_cfg.radius_m, station,
+                wavefront.received_power_w, sim_cfg.min_power_ratio);
+            for (const auto& dr : spawned) {
                 candidate_corners.push_back(dr);
             }
         }
     }
 
-    // Keep strongest corners if a very dense urban scene produces more than the cap.
     if (candidate_corners.size() > static_cast<std::size_t>(kMaxCornerDiffractionPerStation)) {
         std::sort(candidate_corners.begin(), candidate_corners.end(),
-                  [](const Ray& a, const Ray& b) { return a.power_w > b.power_w; });
+                  [](const auto& a, const auto& b) { return a.ray.power_w > b.ray.power_w; });
         candidate_corners.resize(static_cast<std::size_t>(kMaxCornerDiffractionPerStation));
     }
 
@@ -362,72 +540,25 @@ MultipathResult trace_rays_with_multipath(
     return result;
 }
 
-}  // namespace
-
-double default_reception_sphere_m(double wavefront_radius_m, long nrays) {
-    const double spacing = wavefront_radius_m * std::sqrt(kPi / static_cast<double>(nrays));
-    return spacing / std::sqrt(3.0);
-}
-
-std::vector<std::size_t> rays_hitting_sphere(const std::vector<Ray>& rays,
-                                             double reception_sphere) {
-    std::vector<std::size_t> hits;
-    hits.reserve(rays.size());
-    for (std::size_t i = 0; i < rays.size(); ++i) {
-        const Ray& r = rays[i];
-        const double t = -dot(r.origin, r.direction);  // distance along the ray to closest approach
-        if (t <= 0.0) continue;                        // moving away from the receiver
-        if (norm(r.origin + t * r.direction) <= reception_sphere) hits.push_back(i);
-    }
-    return hits;
-}
-
-SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
-                           const SilReceiverConfig& rx_cfg,
-                           const SilSimulationConfig& sim_cfg) {
+SilResult run_sil_receiver_multipath(const std::vector<SilFmStation>& stations,
+                                     const SilReceiverConfig& rx_cfg,
+                                     const SilSimulationConfig& sim_cfg,
+                                     double reception_sphere) {
     const double radius_m = sim_cfg.radius_m;
     const long nrays = sim_cfg.nrays;
-    if (!(rx_cfg.fs_hz > 0.0) || !(rx_cfg.duration_s > 0.0) || !(rx_cfg.spacing_m > 0.0) || nrays <= 0) {
-        throw std::invalid_argument("fs, duration, spacing and nrays must be positive");
-    }
-
-    SilResult res;
     const std::size_t ns = static_cast<std::size_t>(std::llround(rx_cfg.duration_s * rx_cfg.fs_hz));
-    if (ns == 0) throw std::invalid_argument("capture has zero samples");
-    if (stations.empty()) {
-        res.rx0.assign(ns, {});
-        res.rx1.assign(ns, {});
-        return res;
-    }
 
-    // The reception sphere sits at the center of the simulation sphere (the receiver's
-    // position); rays passing within it count as reaching the receiver, making ray tracing
-    // feasible. Its radius is the Seidel & Rappaport default unless the config overrides it.
-    const double reception_sphere = sim_cfg.reception_sphere > 0.0
-                                        ? sim_cfg.reception_sphere
-                                        : default_reception_sphere_m(radius_m, nrays);
-    std::cout << "  reception sphere: " << reception_sphere << " m\n";
-    if (reception_sphere < rx_cfg.spacing_m) {
-        std::cerr << "warning: reception sphere radius is smaller than the antenna spacing\n";
-    }
+    const BuildingScene scene = build_scene(sim_cfg.buildings, sim_cfg.default_building_height_m);
+    std::cout << "  multipath scene : " << scene.buildings.size() << " buildings ("
+              << scene.osm_height_count << " OSM heights, "
+              << scene.default_height_count << " defaulted to "
+              << sim_cfg.default_building_height_m << " m)\n";
+    std::cout << "  multipath params: rx_h=" << sim_cfg.receiver_height_m
+              << " m, pen_loss=" << sim_cfg.penetration_loss_db
+              << " dB, max_bounces=" << sim_cfg.max_bounces
+              << ", min_power_ratio=" << sim_cfg.min_power_ratio
+              << ", pol=" << (sim_cfg.polarization == 0 ? "TE/s" : "TM/p") << "\n";
 
-    // Preprocess buildings once for all stations.
-    const bool use_multipath = !sim_cfg.buildings.empty();
-    BuildingScene scene;
-    if (use_multipath) {
-        scene = build_scene(sim_cfg.buildings, sim_cfg.default_building_height_m);
-        std::cout << "  multipath scene : " << scene.buildings.size() << " buildings ("
-                  << scene.osm_height_count << " OSM heights, "
-                  << scene.default_height_count << " defaulted to "
-                  << sim_cfg.default_building_height_m << " m)\n";
-        std::cout << "  multipath params: rx_h=" << sim_cfg.receiver_height_m
-                  << " m, pen_loss=" << sim_cfg.penetration_loss_db
-                  << " dB, max_bounces=" << sim_cfg.max_bounces
-                  << ", min_power_ratio=" << sim_cfg.min_power_ratio
-                  << ", pol=" << (sim_cfg.polarization == 0 ? "TE/s" : "TM/p") << "\n";
-    }
-
-    // Array geometry: baseline unit vector from compass azimuth (0 = north, +90 = east).
     const double alpha = rx_cfg.baseline_azimuth_deg * kPi / 180.0;
     const Vec2 baseline = {std::sin(alpha), std::cos(alpha)};
     const Vec2 p[2] = {(-0.5 * rx_cfg.spacing_m) * baseline, (0.5 * rx_cfg.spacing_m) * baseline};
@@ -435,73 +566,56 @@ SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
 
     std::vector<std::complex<double>> acc0(ns), acc1(ns);
     int station_idx = 0;
-
     std::vector<std::string> dropped;
     std::size_t synthesized = 0;
     MultipathStats total_stats;
 
     for (const SilFmStation& station : stations) {
-        const double df = station.freq_hz - rx_cfg.center_hz;  // baseband offset
-
+        const double df = station.freq_hz - rx_cfg.center_hz;
         if (std::fabs(df) + sim_cfg.band_margin_hz > 0.5 * rx_cfg.fs_hz) {
             dropped.push_back(station.callsign + ": outside the capture band (would alias)");
             continue;
         }
 
-        const double d_tx =
-            haversine_distance_m(rx_cfg.lat, rx_cfg.lon, station.tx_lat, station.tx_lon);
+        const Wavefront wavefront = make_wavefront(station, rx_cfg.lat, rx_cfg.lon);
+        const std::vector<Ray> rays =
+            wavefront.distance_m <= radius_m
+                ? rays_around_transmitter(wavefront, rx_cfg.lat, rx_cfg.lon, nrays,
+                                          reception_sphere)
+                : rays_on_arc(wavefront, rx_cfg.lat, rx_cfg.lon, radius_m, nrays,
+                              reception_sphere);
+
         const double beta =
             initial_bearing_deg(rx_cfg.lat, rx_cfg.lon, station.tx_lat, station.tx_lon) * kPi / 180.0;
-        const Vec2 tx_pos = d_tx * Vec2{std::sin(beta), std::cos(beta)};
+        const Vec2 tx_pos = wavefront.distance_m * Vec2{std::sin(beta), std::cos(beta)};
+        MultipathResult mp = trace_rays_with_multipath(
+            rays, wavefront, scene, rx_pos, tx_pos, reception_sphere, sim_cfg);
+        total_stats.direct_hits += mp.stats.direct_hits;
+        total_stats.reflected_hits += mp.stats.reflected_hits;
+        total_stats.transmitted_hits += mp.stats.transmitted_hits;
+        total_stats.diffracted_hits += mp.stats.diffracted_hits;
+        total_stats.wall_interactions += mp.stats.wall_interactions;
+        total_stats.rooftop_grazing_rays += mp.stats.rooftop_grazing_rays;
 
-        const std::vector<Ray> initial_rays =
-            d_tx <= radius_m
-                ? rays_around_transmitter(station, rx_cfg.lat, rx_cfg.lon, nrays)
-                : rays_on_arc(station, rx_cfg.lat, rx_cfg.lon, radius_m, nrays);
-
-        // Reference count of unblocked direct rays hitting the reception sphere (normalizes
-        // ray-bundle amplitudes cleanly so free space matches sqrt(erp_w) regardless of nrays).
-        const std::vector<std::size_t> free_space_hits =
-            rays_hitting_sphere(initial_rays, reception_sphere);
-
-        std::vector<Ray> final_rays;
-        if (use_multipath) {
-            MultipathResult mp = trace_rays_with_multipath(
-                initial_rays, scene, rx_pos, tx_pos, d_tx,
-                reception_sphere, station, sim_cfg);
-            final_rays = std::move(mp.rays);
-            total_stats.direct_hits += mp.stats.direct_hits;
-            total_stats.reflected_hits += mp.stats.reflected_hits;
-            total_stats.transmitted_hits += mp.stats.transmitted_hits;
-            total_stats.diffracted_hits += mp.stats.diffracted_hits;
-            total_stats.wall_interactions += mp.stats.wall_interactions;
-            total_stats.rooftop_grazing_rays += mp.stats.rooftop_grazing_rays;
-        } else {
-            final_rays.reserve(free_space_hits.size());
-            for (std::size_t idx : free_space_hits) {
-                final_rays.push_back(initial_rays[idx]);
-            }
-        }
-
-        if (final_rays.empty()) {
+        if (mp.rays.empty()) {
             dropped.push_back(station.callsign + ": no rays hit the reception sphere");
             continue;
         }
 
-        const double ref_hits = static_cast<double>(std::max<std::size_t>(1, free_space_hits.size()));
-        const double bundle_scale = std::sqrt(static_cast<double>(nrays)) / ref_hits;
-
+        std::cout << "  " << station.callsign << ": d=" << std::fixed << std::setprecision(1)
+                  << wavefront.distance_m / 1000.0 << " km, FSPL=" << wavefront.free_space_loss_db
+                  << " dB, ITM=" << wavefront.itm_loss_db << " dB ("
+                  << (wavefront.used_itm ? "ITM" : "FSPL fallback")
+                  << "), horizon=" << wavefront.radio_horizon_m / 1000.0 << " km"
+                  << (wavefront.beyond_radio_horizon ? " (beyond)" : " (LOS range)") << '\n';
         std::complex<double> c[2] = {0.0, 0.0};
-        for (const Ray& ray : final_rays) {
-            // Ray-traced rays represent 1/ref_hits of the coherent direct bundle;
-            // single-corner diffracted rays already carry the full F(v) * sqrt(erp_w) amplitude.
-            const double amp = ray.is_diffracted
-                                   ? std::sqrt(std::max(0.0, ray.power_w))
-                                   : std::sqrt(std::max(0.0, ray.power_w)) * bundle_scale;
+        for (const auto& mr : mp.rays) {
+            const Ray& ray = mr.ray;
+            if (!(ray.power_w > 0.0)) continue;
+            const double amp = std::sqrt(ray.power_w * 50.0);
             for (int k = 0; k < 2; ++k) {
-                const double residual = dot(p[k] - ray.origin, ray.direction);
-                const double total = ray.path_m + residual;
-                const double cycles = std::fmod(total / station.wavelength_m, 1.0);
+                const double L = ray.path_m + dot(p[k] - ray.origin, ray.direction);
+                const double cycles = std::fmod(L / ray.wavelength_m, 1.0);
                 c[k] += std::polar(amp, ray.phase_rad - 2.0 * kPi * cycles);
             }
         }
@@ -518,26 +632,41 @@ SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
     }
 
     std::cout << "  synthesized stations: " << synthesized << "\n"
-              << "  dropped stations: " << dropped.size() << "\n";
-    if (use_multipath) {
-        std::cout << "  multipath rays  : direct=" << total_stats.direct_hits
-                  << ", reflected=" << total_stats.reflected_hits
-                  << ", transmitted=" << total_stats.transmitted_hits
-                  << ", diffracted=" << total_stats.diffracted_hits
-                  << " (wall_hits=" << total_stats.wall_interactions
-                  << ", rooftop_grazing=" << total_stats.rooftop_grazing_rays << ")\n";
-    }
+              << "  dropped stations: " << dropped.size() << "\n"
+              << "  multipath rays  : direct=" << total_stats.direct_hits
+              << ", reflected=" << total_stats.reflected_hits
+              << ", transmitted=" << total_stats.transmitted_hits
+              << ", diffracted=" << total_stats.diffracted_hits
+              << " (wall_hits=" << total_stats.wall_interactions
+              << ", rooftop_grazing=" << total_stats.rooftop_grazing_rays << ")\n";
     if (!dropped.empty()) {
         std::cout << "\nDropped stations:\n";
         for (const auto& dropped_station : dropped) std::cout << "  " << dropped_station << '\n';
     }
 
+    if (!std::isfinite(sim_cfg.noise_figure_db) || sim_cfg.noise_figure_db < 0.0)
+        throw std::invalid_argument("noise figure must be finite and non-negative");
+    if (!std::isfinite(sim_cfg.target_rms) || sim_cfg.target_rms <= 0.0)
+        throw std::invalid_argument("target RMS must be finite and positive");
+    const double noise_power_w = kBoltzmann * kReferenceTemperatureK * rx_cfg.fs_hz *
+                                 std::pow(10.0, sim_cfg.noise_figure_db / 10.0);
+    const double noise_component_std = std::sqrt(noise_power_w * 50.0 / 2.0);
+    std::mt19937_64 rng(0x53494c53494dULL);
+    std::normal_distribution<double> noise(0.0, noise_component_std);
+    std::cout << "  receiver noise: " << std::scientific << noise_power_w << " W (kTB, NF="
+              << sim_cfg.noise_figure_db << " dB)\n" << std::defaultfloat;
+    for (std::size_t n = 0; n < ns; ++n) {
+        acc0[n] += std::complex<double>(noise(rng), noise(rng));
+        acc1[n] += std::complex<double>(noise(rng), noise(rng));
+    }
+
     double sumsq = 0.0;
     for (std::size_t n = 0; n < ns; ++n) sumsq += std::norm(acc0[n]) + std::norm(acc1[n]);
-    const double rms = std::sqrt(sumsq / (2.0 * static_cast<double>(ns)) / 2.0);  // per I/Q component
+    const double rms = std::sqrt(sumsq / (2.0 * static_cast<double>(ns)) / 2.0);
     const double scale = rms > 0.0 ? sim_cfg.target_rms / rms : 1.0;
     std::cout << "  output scale: " << scale << "\n";
 
+    SilResult res;
     res.rx0.resize(ns);
     res.rx1.resize(ns);
     for (std::size_t n = 0; n < ns; ++n) {
@@ -548,6 +677,8 @@ SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
     }
     return res;
 }
+
+}  // namespace
 
 void write_sink(const std::filesystem::path& path,
                 const std::vector<std::complex<float>>& rx0,
