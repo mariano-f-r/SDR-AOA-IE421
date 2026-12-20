@@ -15,7 +15,7 @@
 
 namespace {
 constexpr double PI = 3.14159265358979323846;
-constexpr std::size_t FFT_SIZE = 65536;
+constexpr std::size_t FFT_SIZE = 262144;
 
 // Isolate one station from a two-channel capture.
 // The station is first shifted to baseband, then filtered in the frequency domain.
@@ -36,6 +36,8 @@ TwoChannelIq isolate_station(
     output.ch1.resize(FFT_SIZE);
     output.ch2.resize(FFT_SIZE);
 
+    // Use a longer, Hann-windowed block before the FFT. The old short rectangular
+    // block leaked strong nearby transmitters into weaker station channels.
     // Mix the desired station down to baseband.
     for (std::size_t n = 0; n < FFT_SIZE; ++n) {
         double phase = -2.0 * PI * frequency_offset_hz *
@@ -45,8 +47,11 @@ TwoChannelIq isolate_station(
             static_cast<float>(std::cos(phase)),
             static_cast<float>(std::sin(phase)));
 
-        output.ch1[n] = input.ch1[n] * oscillator;
-        output.ch2[n] = input.ch2[n] * oscillator;
+        const float window = static_cast<float>(
+            0.5 * (1.0 - std::cos(2.0 * PI * static_cast<double>(n) /
+                                  static_cast<double>(FFT_SIZE - 1))));
+        output.ch1[n] = input.ch1[n] * oscillator * window;
+        output.ch2[n] = input.ch2[n] * oscillator * window;
     }
 
     // Transform both channels.
@@ -133,11 +138,8 @@ int main(int argc, char* argv[]) {
                   << " samples per channel.\n";
 
         std::cout << "Loading station metadata...\n";
-        StationLoadResult loaded =
-            load_fm_stations(csv_path);
-
-        const auto waves =
-            make_radio_waves(loaded.stations, latitude, longitude);
+        const auto metadata = load_fm_stations(csv_path);
+        const auto stations = make_sil_stations(metadata);
 
         std::cout << "\nRunning CPU golden reference...\n\n";
 
@@ -145,17 +147,21 @@ int main(int argc, char* argv[]) {
                   << std::setw(12) << "CALLSIGN"
                   << std::setw(12) << "FREQ MHz"
                   << std::setw(14) << "dphi rad"
-                  << std::setw(14) << "theta deg"
-                  << std::setw(14) << "expected"
-                  << std::setw(14) << "error deg"
+                  << std::setw(16) << "CALCULATED deg"
+                  << std::setw(16) << "EXPECTED deg"
+                  << std::setw(14) << "ERROR deg"
                   << '\n';
 
         std::cout << std::string(80, '-') << '\n';
 
         int tested = 0;
+        double sum_error = 0.0;
+        double sum_squared_error = 0.0;
+        double sum_absolute_error = 0.0;
+        double max_absolute_error = 0.0;
 
-        for (const auto& wave : waves) {
-            const double offset_hz = wave.freq_hz - center_hz;
+        for (const auto& station : stations) {
+            const double offset_hz = station.freq_hz - center_hz;
 
             // Skip stations outside the captured frequency range.
             if (std::abs(offset_hz) + 100000.0 > sample_rate_hz / 2.0) {
@@ -168,7 +174,7 @@ int main(int argc, char* argv[]) {
             GoldenResult result = run_golden(
                 isolated.ch1,
                 isolated.ch2,
-                static_cast<float>(wave.freq_hz),
+                static_cast<float>(station.freq_hz),
                 0.8318f);
 
             const double measured_theta_deg =
@@ -176,7 +182,8 @@ int main(int argc, char* argv[]) {
 
             // Horizontal-plane expectation (zero elevation).
             const double angle_difference =
-                (wave.bearing_deg - baseline_angle_deg) * PI / 180.0;
+                (initial_bearing_deg(latitude, longitude, station.tx_lat, station.tx_lon) -
+                 baseline_angle_deg) * PI / 180.0;
 
             const double expected_theta_deg =
                 std::asin(std::cos(angle_difference)) * 180.0 / PI;
@@ -184,22 +191,31 @@ int main(int argc, char* argv[]) {
             const double error_deg =
                 wrap_degrees(measured_theta_deg - expected_theta_deg);
 
+            sum_error += error_deg;
+            sum_squared_error += error_deg * error_deg;
+            sum_absolute_error += std::abs(error_deg);
+            max_absolute_error = std::max(max_absolute_error, std::abs(error_deg));
+
             std::cout << std::left
-                      << std::setw(12) << wave.callsign
+                      << std::setw(12) << station.callsign
                       << std::setw(12) << std::fixed
-                      << std::setprecision(3) << wave.freq_hz / 1e6
+                      << std::setprecision(3) << station.freq_hz / 1e6
                       << std::setw(14) << std::setprecision(5)
                       << result.dphi
-                      << std::setw(14) << std::setprecision(4)
+                      << std::setw(16) << std::setprecision(4)
                       << measured_theta_deg
-                      << std::setw(14) << expected_theta_deg
+                      << std::setw(16) << expected_theta_deg
                       << std::setw(14) << error_deg
                       << '\n';
 
             ++tested;
         }
 
-        std::cout << "\nTested " << tested << " stations.\n";
+        std::cout << "\nTested " << tested << " stations.\n"
+                  << "Mean error: " << sum_error / tested << " deg\n"
+                  << "Mean absolute error: " << sum_absolute_error / tested << " deg\n"
+                  << "RMSE: " << std::sqrt(sum_squared_error / tested) << " deg\n"
+                  << "Maximum absolute error: " << max_absolute_error << " deg\n";
 
         if (tested == 0) {
             std::cerr << "No stations were within the capture bandwidth.\n";

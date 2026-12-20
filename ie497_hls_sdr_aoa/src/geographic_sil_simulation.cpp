@@ -305,10 +305,10 @@ int main(int argc, char **argv) {
   // the waves arriving and hitting the array of antenna (this will require
   // summing each ray's IQ data per antenna). Fourth, once this is done, we can
   // use the CPU golden reference to reconstruct AoA estimations from this
-  // SILSIM. Fifth, add some attenuation for all waves reaching the edge of the
-  // radius of simulation. Namely, free space attenuation, noise floor, and
-  // radio horizon. Sixth, apply longley-rice to rays for all waves reaching the
-  // edge of the radius of simulation.
+  // SILSIM. Fifth and sixth are implemented by make_wavefront() and the ray
+  // builders in rays.cpp: free-space and ITM loss are folded into per-ray power
+  // before IQ summation. The receiver adds its kTB noise floor separately. ITM
+  // uses generic terrain/climate assumptions because no elevation profile exists.
   //
   // later: building reflection, diffraction, knife edge diffraction/attenuation
   //

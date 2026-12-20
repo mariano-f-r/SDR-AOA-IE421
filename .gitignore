@@ -11,5 +11,3 @@ __pycache__/
 # macOS cruft and CMake build artifacts (regenerable)
 .DS_Store
 /ie497_hls_sdr_aoa/build/
-/ie497_hls_sdr_aoa/research/figures
-*.png

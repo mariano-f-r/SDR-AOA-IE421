@@ -1,6 +1,20 @@
 cmake_minimum_required(VERSION 3.10)
 project(ie497_hls_sdr_aoa CXX)
 
+# Toolchain file for MSYS2
+set(CMAKE_SYSTEM_NAME Windows)
+find_program(CMAKE_C_COMPILER gcc /c/msys64/ucrt64/bin /c/msys64/usr/bin)
+find_program(CMAKE_CXX_COMPILER g++ /c/msys64/ucrt64/bin /c/msys64/usr/bin)
+find_program(CMAKE_MAKE_PROGRAM ninja /c/msys64/usr/bin)
+
+if(NOT CMAKE_C_COMPILER OR NOT CMAKE_CXX_COMPILER OR NOT CMAKE_MAKE_PROGRAM)
+    message(FATAL_ERROR "MSYS2 tools not found")
+endif()
+
+message(STATUS "C compiler: ${CMAKE_C_COMPILER}")
+message(STATUS "CXX compiler: ${CMAKE_CXX_COMPILER}")
+message(STATUS "Make program: ${CMAKE_MAKE_PROGRAM}")
+
 # Ensure C++17 standard is used for compatibility with std::filesystem
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -97,6 +111,32 @@ add_executable(analyze_multistation_aoa src/analyze_multistation_aoa.cpp src/fft
 target_include_directories(analyze_multistation_aoa PRIVATE src hls)
 
 # Geographic software-in-the-loop AoA simulation (position + angle flags)
+add_library(itm STATIC
+    third_party/itm/src/ComputeDeltaH.cpp
+    third_party/itm/src/DiffractionLoss.cpp
+    third_party/itm/src/FindHorizons.cpp
+    third_party/itm/src/FreeSpaceLoss.cpp
+    third_party/itm/src/FresnelIntegral.cpp
+    third_party/itm/src/H0Function.cpp
+    third_party/itm/src/InitializeArea.cpp
+    third_party/itm/src/InitializePointToPoint.cpp
+    third_party/itm/src/InverseComplementaryCumulativeDistributionFunction.cpp
+    third_party/itm/src/itm_area.cpp
+    third_party/itm/src/itm_p2p.cpp
+    third_party/itm/src/KnifeEdgeDiffraction.cpp
+    third_party/itm/src/LinearLeastSquaresFit.cpp
+    third_party/itm/src/LineOfSightLoss.cpp
+    third_party/itm/src/LongleyRice.cpp
+    third_party/itm/src/QuickPfl.cpp
+    third_party/itm/src/SigmaHFunction.cpp
+    third_party/itm/src/SmoothEarthDiffraction.cpp
+    third_party/itm/src/TerrainRoughness.cpp
+    third_party/itm/src/TroposcatterLoss.cpp
+    third_party/itm/src/ValidateInputs.cpp
+    third_party/itm/src/Variability.cpp
+)
+target_include_directories(itm PUBLIC third_party/itm/include)
+
 add_executable(geographic_sil_simulation
     src/geographic_sil_simulation.cpp
     src/fm_stations.cpp
@@ -105,6 +145,29 @@ add_executable(geographic_sil_simulation
     src/sil_waveform.cpp
 )
 target_include_directories(geographic_sil_simulation PRIVATE src hls)
+target_link_libraries(geographic_sil_simulation PRIVATE itm)
+
+# Tests
+add_executable(test_sil_waveform tests/test_sil_waveform.cpp
+    src/fm_stations.cpp
+    src/sil_receiver.cpp
+    src/sil_waveform.cpp
+)
+target_include_directories(test_sil_waveform PRIVATE src hls)
+target_link_libraries(test_sil_waveform PRIVATE itm)
+
+add_executable(test_golden_sil tests/test_golden_sil.cpp
+    src/fm_stations.cpp
+    src/rays.cpp
+    src/sil_receiver.cpp
+    src/golden.cpp
+    src/sil_waveform.cpp
+    src/fft.cpp
+    src/iq_file_reader.cpp
+    src/math_utils.cpp
+)
+target_include_directories(test_golden_sil PRIVATE src hls)
+target_link_libraries(test_golden_sil PRIVATE itm)
 
 # Include directory for HLS headers
 include_directories(hls)

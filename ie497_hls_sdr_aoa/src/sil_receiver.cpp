@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <random>
 #include <stdexcept>
 
 #include "sil_waveform.h"
@@ -12,6 +14,8 @@
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
+constexpr double kBoltzmann = 1.380649e-23;
+constexpr double kReferenceTemperatureK = 290.0;
 
 }  // namespace
 
@@ -80,17 +84,19 @@ SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
             continue;
         }
 
-        const double d_tx =
-            haversine_distance_m(rx_cfg.lat, rx_cfg.lon, station.tx_lat, station.tx_lon);
+        const Wavefront wavefront = make_wavefront(station, rx_cfg.lat, rx_cfg.lon);
         // A transmitter inside the scene has no wavefront to place at an edge: radiate it as a
         // point source over the whole circle. A transmitter outside the scene arrives as the
         // tangent-arc wavefront at the sim boundary.
         const std::vector<Ray> rays =
-            d_tx <= radius_m
-                ? rays_around_transmitter(station, rx_cfg.lat, rx_cfg.lon, nrays)
-                : rays_on_arc(station, rx_cfg.lat, rx_cfg.lon, radius_m, nrays);
-        const std::vector<std::size_t> hits = rays_hitting_sphere(rays, reception_sphere);
-        if (hits.empty()) {
+            wavefront.distance_m <= radius_m
+                ? rays_around_transmitter(wavefront, rx_cfg.lat, rx_cfg.lon, nrays,
+                                          reception_sphere)
+                : rays_on_arc(wavefront, rx_cfg.lat, rx_cfg.lon, radius_m, nrays,
+                              reception_sphere);
+        const bool has_hits = std::any_of(rays.begin(), rays.end(),
+                                         [](const Ray& ray) { return ray.power_w > 0.0; });
+        if (!has_hits) {
             dropped.push_back(station.callsign + ": no rays hit the reception sphere");
             continue;
         }
@@ -101,13 +107,21 @@ SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
         // between rays (ns) are negligible against the audio rate, so the waveform is shared
         // and only the complex coefficient differs per antenna. Reflections with long delays
         // will need per-ray delayed waveforms.
-        const double amp = std::sqrt(station.erp_w) / static_cast<double>(hits.size());  // placeholder until part 5
+        std::cout << "  " << station.callsign << ": " << std::fixed << std::setprecision(1)
+                  << "range=" << wavefront.distance_m / 1000.0 << " km, FSPL="
+                  << wavefront.free_space_loss_db << " dB, ITM=" << wavefront.itm_loss_db
+                  << " dB" << (wavefront.used_itm ? " (area mode)" : " (FSPL fallback)")
+                  << ", radio horizon=" << wavefront.radio_horizon_m / 1000.0 << " km"
+                  << (wavefront.beyond_radio_horizon ? " (beyond)" : " (LOS range)") << '\n';
         std::complex<double> c[2] = {0.0, 0.0};
-        for (std::size_t h : hits) {
-            const Ray& ray = rays[h];
+        for (const Ray& ray : rays) {
+            if (!(ray.power_w > 0.0)) continue;
+            // Power and attenuation were assigned during wavefront/ray construction;
+            // receiver synthesis uses only the per-ray received power and geometry.
+            const double amp = std::sqrt(ray.power_w * 50.0);
             for (int k = 0; k < 2; ++k) {
                 const double L = dot(p[k] - ray.origin, ray.direction);
-                const double cycles = std::fmod(L / station.wavelength_m, 1.0);
+                const double cycles = std::fmod(L / ray.wavelength_m, 1.0);
                 c[k] += std::polar(amp, ray.phase_rad - 2.0 * kPi * cycles);
             }
         }
@@ -133,6 +147,25 @@ SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
     if (!dropped.empty()) {
         std::cout << "\nDropped stations:\n";
         for (const auto& dropped_station : dropped) std::cout << "  " << dropped_station << '\n';
+    }
+
+    // Add independent receiver thermal noise after propagation, with kTB and the
+    // configured noise figure. A common output scale preserves station ratios and
+    // signal-to-noise ratio while keeping IQ values in a useful numeric range.
+    if (!std::isfinite(sim_cfg.noise_figure_db) || sim_cfg.noise_figure_db < 0.0)
+        throw std::invalid_argument("noise figure must be finite and non-negative");
+    if (!std::isfinite(sim_cfg.target_rms) || sim_cfg.target_rms <= 0.0)
+        throw std::invalid_argument("target RMS must be finite and positive");
+    const double noise_power_w = kBoltzmann * kReferenceTemperatureK * rx_cfg.fs_hz *
+                                 std::pow(10.0, sim_cfg.noise_figure_db / 10.0);
+    const double noise_component_std = std::sqrt(noise_power_w * 50.0 / 2.0);
+    std::mt19937_64 rng(0x53494c53494dULL);
+    std::normal_distribution<double> noise(0.0, noise_component_std);
+    std::cout << "  receiver noise: " << std::scientific << noise_power_w << " W (kTB, NF="
+              << sim_cfg.noise_figure_db << " dB)\n" << std::defaultfloat;
+    for (std::size_t n = 0; n < ns; ++n) {
+        acc0[n] += std::complex<double>(noise(rng), noise(rng));
+        acc1[n] += std::complex<double>(noise(rng), noise(rng));
     }
 
     double sumsq = 0.0;

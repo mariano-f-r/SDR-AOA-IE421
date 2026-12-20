@@ -7,6 +7,3 @@ data/*.tar.*
 data/*.mp4
 data/*.sink
 data/*android*.csv
-
-# Shapefile geo data for the station map (re-download URLs in scripts/plot_station_map.py)
-data/geo/

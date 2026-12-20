@@ -177,9 +177,7 @@ ie497_hls_sdr_aoa/
 │   ├── spatial_null.py                      # Spatial-null / mirror-ambiguity probe
 │   ├── phase_offset.py                      # Inter-channel phase-offset stability
 │   ├── plot_multistation_aoa.py, plot_results.py    # Plotting
-│   ├── manual_aoa_check.py                          # 4-station centroid geometry: manual AoA vs SIL
-│   ├── plot_station_map.py                          # matplotlib geographic map (states + Lake Michigan, RX0-RX1 baseline + alpha arc; needs pyshp + data/geo/)
-└── visualize_aoa.m                      # MATLAB AoA visualization
+│   └── visualize_aoa.m                      # MATLAB AoA visualization
 ├── research/            # Provenance-tagged analysis of the real capture
 │   ├── REPORT.md, findings.md               # Platform audit; provenance-tagged findings + retractions
 │   ├── PANORAMA.md, PHASE_OFFSET.md         # Direction panorama + sample-rate pinning; phase-offset stability

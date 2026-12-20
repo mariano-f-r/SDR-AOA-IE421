@@ -73,6 +73,7 @@ struct SilSimulationConfig {
     double reception_sphere = 0.0;  // reception sphere radius; 0 => Seidel & Rappaport default
                                     // (distinct from the simulation radius)
     double target_rms = 0.1;        // output scaled so total RMS (I and Q, both channels) = this
+    double noise_figure_db = 6.0;    // receiver noise figure for kTB noise floor
 
     SilWaveformConfig waveform;     // modulation source settings
 
@@ -102,11 +103,9 @@ double default_reception_sphere_m(double wavefront_radius_m, long nrays);
 // `reception_sphere` and that are heading toward it.
 std::vector<std::size_t> rays_hitting_sphere(const std::vector<Ray>& rays,
                                              double reception_sphere);
-// Throws std::invalid_argument on a bad config. Iterates over each SilFmStation, derives its
-// wavefront and rays in place, traces them, and sums the IQ at the two antennas. Produces
-// only the two-channel IQ capture; arrival reference angles are reported elsewhere before the
-// sim runs. The receiver's position and array live in `cfg`; `radius_m` is the simulation
-// radius (wavefront placement).
+// Throws std::invalid_argument on a bad config. Builds attenuated rays for each station,
+// synthesizes the configured waveform, and sums both antenna channels. Receiver geometry
+// and SDR settings live in rx_cfg; propagation, waveform, and noise settings live in sim_cfg.
 SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
                            const SilReceiverConfig& rx_cfg,
                            const SilSimulationConfig& sim_cfg = {});
