@@ -17,9 +17,11 @@
 #include <complex>
 #include <cstddef>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "buildings.h"
 #include "rays.h"
 
 // The receiver's digital twin: the simulated receiver configuration that defines how the
@@ -73,10 +75,14 @@ struct SilSimulationConfig {
     double reception_sphere = 0.0;  // reception sphere radius; 0 => Seidel & Rappaport default
                                     // (distinct from the simulation radius)
     double target_rms = 0.1;        // output scaled so total RMS (I and Q, both channels) = this
-    double receiver_height_m = 1.5; // receiver antenna height above ground (m)
-    double penetration_loss_db = 5.0; // penetration loss through walls (dB)
-    int max_bounces = 2;            // maximum reflection bounces per ray
-    double min_power_ratio = 0.01;  // power cutoff as ratio of parent power
+    double receiver_height_m = 1.5;          // receiver antenna height above ground (m)
+    double default_building_height_m = 10.0; // assumed height when OSM building height == 0
+    double penetration_loss_db = 5.0;        // penetration loss through walls (dB)
+    int max_bounces = 2;                     // maximum reflection bounces per ray
+    int max_transmissions = 8;               // maximum wall transmissions per ray
+    double min_power_ratio = 0.01;           // power cutoff as ratio of parent/initial ray power
+    int polarization = 0;                    // 0 = TE/s (vertical pol on vertical wall), 1 = TM/p
+    std::vector<Building> buildings;         // optional OSM building footprints (empty => LOS only)
 
     SilWaveformConfig waveform;     // modulation source settings
 
@@ -112,10 +118,10 @@ double default_reception_sphere_m(double wavefront_radius_m, long nrays);
 
 // The reception sphere sits at the center of the simulation sphere (the receiver's
 // position); rays passing within it count as reaching the receiver, making ray tracing
-// feasible. Returns the rays whose closest approach to the receiver is within
+// feasible. Indices of rays whose closest approach to the receiver is within
 // `reception_sphere` and that are heading toward it.
-std::vector<Ray> rays_hitting_sphere(const std::vector<Ray>& rays,
-                                     double reception_sphere);
+std::vector<std::size_t> rays_hitting_sphere(const std::vector<Ray>& rays,
+                                             double reception_sphere);
 
 // Throws std::invalid_argument on a bad config. Iterates over each SilFmStation, derives its
 // wavefront and rays in place, traces them, and sums the IQ at the two antennas. Produces

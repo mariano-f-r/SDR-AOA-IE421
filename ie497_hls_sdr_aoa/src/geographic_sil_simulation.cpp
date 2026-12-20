@@ -57,6 +57,12 @@ void print_help(const char *prog) {
       << "  --waveform-path <path>  Alias for --waveform-file.\n"
       << "  --waveform <path>       Alias for --waveform-file.\n"
       << "  --waveform-rate <hz>    Sample rate of the waveform file (default: infer).\n"
+      << "  --receiver-height <m>   Receiver antenna height above ground (default 1.5).\n"
+      << "  --default-building-height <m> Assumed height when OSM omits height (default 10).\n"
+      << "  --penetration-loss <dB> Wall penetration loss (default 5 dB).\n"
+      << "  --max-bounces <n>       Max reflection bounces per ray (default 2).\n"
+      << "  --min-power-ratio <r>   Power cutoff as ratio of parent (default 0.01).\n"
+      << "  --polarization <te|tm>  Wall reflection polarization (default te).\n"
       << "  --help         Show this help.\n";
 }
 
@@ -79,6 +85,18 @@ long parse_positive_int(const char *arg, const char *flag) {
   if (arg == end || *end != '\0' || value <= 0) {
     throw std::invalid_argument(
         std::string(flag) + " expects a positive integer, got '" + arg + "'");
+  }
+  return value;
+}
+
+// Parse an arg into a non-negative integer, or throw std::invalid_argument.
+long parse_non_negative_int(const char *arg, const char *flag) {
+  char *end = nullptr;
+  const long value = std::strtol(arg, &end, 10);
+  if (arg == end || *end != '\0' || value < 0) {
+    throw std::invalid_argument(std::string(flag) +
+                                " expects a non-negative integer, got '" + arg +
+                                "'");
   }
   return value;
 }
@@ -119,6 +137,14 @@ int main(int argc, char **argv) {
   double spacing_m = 0.8318;
   std::filesystem::path waveform_file;
   double waveform_rate = 0.0;
+
+  // Multipath propagation parameters
+  double receiver_height = 1.5;           // receiver antenna height (m)
+  double default_building_height = 10.0;  // fallback height when OSM omits height (m)
+  double penetration_loss = 5.0;          // wall penetration loss (dB)
+  int max_bounces = 2;                    // max reflection bounces
+  double min_power_ratio = 0.01;          // power cutoff ratio
+  int polarization = 0;                   // 0 = TE/s, 1 = TM/p
 
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
@@ -189,6 +215,36 @@ int main(int argc, char **argv) {
         waveform_rate = parse_required_double(value, arg.c_str());
         if (waveform_rate <= 0.0)
           throw std::invalid_argument("waveform rate must be positive");
+      } else if (arg == "--receiver-height") {
+        receiver_height = parse_required_double(value, "--receiver-height");
+        if (receiver_height <= 0.0)
+          throw std::invalid_argument("receiver height must be positive");
+      } else if (arg == "--default-building-height") {
+        default_building_height =
+            parse_required_double(value, "--default-building-height");
+        if (default_building_height <= 0.0)
+          throw std::invalid_argument(
+              "default building height must be positive");
+      } else if (arg == "--penetration-loss") {
+        penetration_loss = parse_required_double(value, "--penetration-loss");
+        if (penetration_loss < 0.0)
+          throw std::invalid_argument("penetration loss must be non-negative");
+      } else if (arg == "--max-bounces") {
+        max_bounces =
+            static_cast<int>(parse_non_negative_int(value, "--max-bounces"));
+      } else if (arg == "--min-power-ratio") {
+        min_power_ratio = parse_required_double(value, "--min-power-ratio");
+        if (min_power_ratio <= 0.0 || min_power_ratio >= 1.0)
+          throw std::invalid_argument("min power ratio must be in (0, 1)");
+      } else if (arg == "--polarization") {
+        const std::string pol = value;
+        if (pol == "te" || pol == "TE" || pol == "s" || pol == "0") {
+          polarization = 0;
+        } else if (pol == "tm" || pol == "TM" || pol == "p" || pol == "1") {
+          polarization = 1;
+        } else {
+          throw std::invalid_argument("--polarization expects 'te' or 'tm'");
+        }
       } else {
         std::cerr << "Unknown arg: " << arg << "\n";
         print_help(argv[0]);
@@ -267,8 +323,8 @@ int main(int argc, char **argv) {
     std::cout << std::defaultfloat;
   }
 
-  // Optional building footprints (OSM). Loaded and reported here so the data is part of
-  // the simulation scene; reflection/diffraction against them is added later.
+  // Optional building footprints (OSM). When provided, Part 3 runs multipath
+  // ray tracing (reflections, transmission, blocking, rooftop and corner diffraction).
   std::vector<Building> buildings;
   if (!buildings_path.empty()) {
     try {
@@ -291,7 +347,11 @@ int main(int argc, char **argv) {
 
   SilSimulationConfig sil_sim_cfg(
       radius, nrays, 75e3, 100e3, 0.0, 0.1,
+      receiver_height, penetration_loss, max_bounces, min_power_ratio,
       SilWaveformConfig(waveform_file, waveform_rate));
+  sil_sim_cfg.default_building_height_m = default_building_height;
+  sil_sim_cfg.polarization = polarization;
+  sil_sim_cfg.buildings = std::move(buildings);
 
   try {
     const SilResult result =

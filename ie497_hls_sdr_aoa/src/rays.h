@@ -46,7 +46,9 @@ struct Ray {
     double path_m = 0.0;          // distance traveled from the initial simulation wavefront (the
                                   // transmitter or the arc); phase advances -2*pi*path/lambda
     int bounce_count = 0;         // number of reflections so far (for bounce limit)
-    double power_W_Hz = 0.0;      // power spectral density (W/Hz) for fading checks
+    int transmission_count = 0;   // number of wall transmissions so far
+    double power_W_Hz = 0.0;      // power tracking mirror (W/Hz or W, optional)
+    bool is_diffracted = false;   // true for single-corner diffracted rays (normalized to full LOS field)
 };
 
 // Rays for a transmitter OUTSIDE the sim circle. The wavefront is the ARC tangent to the sim
@@ -66,37 +68,6 @@ std::vector<Ray> rays_around_transmitter(const SilFmStation& station,
                                          double rx_lat_deg, double rx_lon_deg,
                                          long nrays);
 
-// Forward declaration of Building (defined in buildings.h)
-struct Building;
-
-// Forward declarations of ray extensions - defined after buildings.h is included
-namespace ray_extensions {
-
-// Fresnel reflection coefficient for a wall with given permittivity and conductivity.
-// polarization = 0 (TE/s) or 1 (TM/p). Returns reflection coefficient [0, 1].
-double fresnel_reflection(double incident_angle_rad, double rel_permittivity,
-                          double conductivity_si, int polarization);
-
-// Spawn reflected rays at a wall hit point. Returns rays that pass power checks.
-std::vector<Ray> spawn_reflections(const Ray& incident, const Vec2& hit_point,
-                                   const Vec2& wall_normal, const Building& wall,
-                                   double min_power_ratio, int max_bounces);
-
-// Spawn transmitted ray through a wall. Returns empty if blocked.
-std::vector<Ray> spawn_transmission(const Ray& incident, const Vec2& hit_point,
-                                    const Vec2& wall_normal, const Building& wall,
-                                    double penetration_loss_db);
-
-// Check if a building blocks the direct path (receiver height matters).
-bool building_blocks_direct_path(const Building& building, double receiver_height_m,
-                                 const Vec2& rx_pos, const Vec2& tx_pos);
-
-// Knife-edge diffraction loss (dB) for a sharp edge.
-double knife_edge_loss_db(double path_unobstructed_m, double path_over_edge_m,
-                          double wavelength_m);
-
-// Spawn diffracted rays from a corner that is lit by the station and visible from receiver.
-std::vector<Ray> spawn_corner_diffraction(const Ray& incident, const Vec2& corner,
-                                          const Vec2& rx_pos, const SilFmStation& station);
-
-} // namespace ray_extensions
+// For multipath propagation extensions (Fresnel reflections, wall transmission, blocking,
+// rooftop knife-edge loss, and corner diffraction), include "rays_extensions.h" after
+// "buildings.h".

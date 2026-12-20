@@ -111,6 +111,7 @@ def main():
     args = ap.parse_args()
 
     # Cache key on receiver + radius so reruns don't hammer the API.
+    args.out.parent.mkdir(parents=True, exist_ok=True)
     cache = args.out.with_suffix(f".{args.lat:.4f}_{args.lon:.4f}_{int(args.radius)}.buildings")
     if cache.exists() and not args.force:
         print(f"cache hit: {cache} (use --force to re-fetch)", file=sys.stderr)

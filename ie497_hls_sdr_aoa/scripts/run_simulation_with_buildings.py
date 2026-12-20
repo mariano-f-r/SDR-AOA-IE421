@@ -53,60 +53,94 @@ def main():
                     help="radius for building fetch (m, default matches simulation radius)")
     ap.add_argument("--force-fetch", action="store_true",
                     help="force re-fetching buildings even if cached")
-    
+
+    # Multipath parameters
+    ap.add_argument("--receiver-height", type=float, default=1.5,
+                    help="receiver antenna height above ground (m, default 1.5)")
+    ap.add_argument("--default-building-height", type=float, default=10.0,
+                    help="assumed height for OSM buildings without height tag (m, default 10)")
+    ap.add_argument("--penetration-loss", type=float, default=5.0,
+                    help="wall penetration loss (dB, default 5.0)")
+    ap.add_argument("--max-bounces", type=int, default=2,
+                    help="maximum reflection bounces per ray (default 2)")
+    ap.add_argument("--min-power-ratio", type=float, default=0.01,
+                    help="power cutoff as ratio of parent/initial ray power (default 0.01)")
+    ap.add_argument("--polarization", choices=["te", "tm"], default="te",
+                    help="wall reflection polarization (default te)")
+
     args = ap.parse_args()
+
+    project_root = Path(__file__).resolve().parent.parent
+    stations_path = Path(args.stations)
+    if not stations_path.is_absolute():
+        stations_path = project_root / stations_path
+    buildings_out = Path(args.buildings_out)
+    if not buildings_out.is_absolute():
+        buildings_out = project_root / buildings_out
+    output_path = Path(args.output)
+    if not output_path.is_absolute():
+        output_path = project_root / output_path
 
     # Step 1: Fetch buildings from OSM
     print("Step 1: Fetching building footprints from OpenStreetMap...")
-    fetch_script = Path(__file__).parent / "fetch_buildings.py"
+    fetch_script = Path(__file__).resolve().parent / "fetch_buildings.py"
     buildings_cmd = [
         sys.executable, str(fetch_script),
         "--lat", str(args.lat),
         "--lon", str(args.lon),
         "--radius", str(args.buildings_radius),
-        "--out", args.buildings_out,
+        "--out", str(buildings_out),
     ]
     if args.force_fetch:
         buildings_cmd.append("--force")
-    
+
     print(f"  Command: {' '.join(buildings_cmd)}")
     result = subprocess.run(buildings_cmd, capture_output=True, text=True)
     if result.returncode != 0:
         print(f"Building fetch failed: {result.stderr}", file=sys.stderr)
         return 1
     print(f"  {result.stdout.strip()}")
-    
+
     # Step 2: Run the SIL simulation
     print("\nStep 2: Running geographic SIL simulation...")
-    
-    # Check if the simulation executable exists
-    sim_exe = Path("output/geographic_sil_simulation")
-    if not sim_exe.exists():
-        # Try build directory
-        sim_exe = Path("build/output/geographic_sil_simulation")
-        if not sim_exe.exists():
-            print(
-                f"Simulation executable not found at {sim_exe}. "
-                "Build the project first with:\n"
-                "  cd ie497_hls_sdr_aoa && mkdir -p build && cd build && cmake .. && cmake --build .",
-                file=sys.stderr
-            )
-            return 1
-    
+
+    # Check if the simulation executable exists (handle Windows .exe suffix).
+    candidates = [
+        project_root / "output" / "geographic_sil_simulation.exe",
+        project_root / "output" / "geographic_sil_simulation",
+        project_root / "build" / "output" / "geographic_sil_simulation.exe",
+        project_root / "build" / "output" / "geographic_sil_simulation",
+    ]
+    sim_exe = next((p for p in candidates if p.exists()), None)
+    if sim_exe is None:
+        print(
+            "Simulation executable not found under output/ or build/output/. "
+            "Build the project first with:\n"
+            "  cd ie497_hls_sdr_aoa && mkdir -p build && cd build && cmake .. && cmake --build .",
+            file=sys.stderr
+        )
+        return 1
+
     sim_cmd = [
         str(sim_exe),
         "--lat", str(args.lat),
         "--lon", str(args.lon),
         "--angle", str(args.angle),
-        "--stations", args.stations,
-        "--buildings", args.buildings_out,
-        "--output", args.output,
+        "--stations", str(stations_path),
+        "--buildings", str(buildings_out),
+        "--output", str(output_path),
         "--radius", str(args.radius),
         "--nrays", str(args.nrays),
         "--duration", str(args.duration),
         "--fs", str(args.fs),
         "--center", str(args.center),
         "--spacing", str(args.spacing),
+        "--receiver-height", str(args.receiver_height),
+        "--default-building-height", str(args.default_building_height),
+        "--penetration-loss", str(args.penetration_loss),
+        "--max-bounces", str(args.max_bounces),
+        "--min-power-ratio", str(args.min_power_ratio),
+        "--polarization", args.polarization,
     ]
     
     print(f"  Command: {' '.join(sim_cmd)}")

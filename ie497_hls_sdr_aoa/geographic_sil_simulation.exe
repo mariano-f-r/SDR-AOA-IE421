@@ -1,0 +1,60 @@
+2bb0514 rest of multipathing
+0cd8eaf Merge branch 'main' into feat/multipathing-support-via-osm
+fd2b4f5 OSM fetch
+e0b3ee2 Merge pull request #3 from mariano-f-r/waveform
+3f4ea29 constructors added to struct, removed redundant overload
+38bb1c6 constructors, sim params
+af0a8f0 requested changes
+ef00f95 waveform generation
+1e5f479 initial OSM support
+e99671b Merge branch 'main' into feat/outside-sim-radius-terrrain-free-space-attenuation
+8a651a7 adding back attenuation + longley-rice
+92386b1 updating to work with main
+b0ad470 factored out waveform gen
+ffd3c64 new features on prerefactor code
+34874de so like p6 baseline implentation should be good, we need to work on testing
+649f999 minor p5 adjustments
+e5b15c3 p5
+9738c91 p5
+f901b64 desloppify merge. note to team: let's get executables on the gitignore.
+ec1caef desloppify: refactor to deconvolute data pipeline artifacts created by agents not fulling understanding what they were doing. not my agent though, shoutout.
+484c493 adding map png generator + tests
+6ce6fcb WIP on main: 06f4d1c p1-p4, p4 may need further testing
+5fd4fd5 index on main: 06f4d1c p1-p4, p4 may need further testing
+ff6080b update cmake
+06f4d1c p1-p4, p4 may need further testing
+f165e24 initial scaffolding and planning, shoutout NCSA lumen
+d12f516 Restructure project docs into self-contained folders
+259819c Add coherent two-channel ADS-B angle-of-arrival analysis
+06c17e5 Expand README research findings; add AGENTS.md/CLAUDE.md; correct fs-robustness claim
+33c841c Document provenance-tagged findings in README
+4c33597 Index research docs and bring sample-rate info current
+d187148 Neutralize wording in phase-offset docs and scripts
+de825b6 Add HD Radio ground-truth cross-check and decode-attempt (controlled negative)
+0584fdc Add HD-vs-analog coherence probe and synthetic-aperture sim
+effb40d Add acceptance tests for the AoA conventions and honesty guards
+317df66 Add research inventory, hypotheses, findings/audit, and fs-pinning experiments
+661d73d Add inter-channel phase-offset stability analysis and across-retune method
+dbed6e0 Add 2-element spatial-nulling probe (2-element ceiling demonstration)
+995843c Add RF direction panorama and bearing-tracks over the FM band
+bec0a1f Stop tracking build/ artifacts and .DS_Store; extend .gitignore
+d79f6c0 Add AoA validation and GPS-free positioning toolkit; ERP-weighted FCC station selection
+6dd3879 added fcc data
+f084738 updated and cleaned
+1329261 updated and cleaned
+b8c2449 filtering and fusion bettered
+84f36db cleaned up
+f0ffa61 fir-isolation cross-spectrum aoa in hybrid
+2785e71 improved and started fir/cross-spectrum
+47a896f stable multi-bin baseline before correlation
+f7e026f Aoa working now with 200mhz spacing
+ee80fdf Error with wrapping around aoa but multi freq caught
+4c475a2 modified the readme
+136d8a7 Add .gitignore to exclude large data files and update project files
+78e9eef update changes
+3864fef update changes
+bfa4cc2 update changes
+456ced1 Merge branch 'main' of https://gitlab.engr.illinois.edu/manavic2/hls_vitis
+fbf9a1c Ignore macOS DS_Store
+a846e5d Initial commit
+47c0eb2 Initial commit
