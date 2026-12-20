@@ -5,6 +5,7 @@
 // The simulation is configured by a receiver's geographic position and the
 // angle of an incoming signal relative to true north.
 
+#include "buildings.h"
 #include "fm_stations.h"
 #include "rays.h"
 #include "sil_receiver.h"
@@ -42,6 +43,8 @@ void print_help(const char *prog) {
          "4000).\n"
       << "  --stations <path>  FM station metadata CSV "
          "(chicago_fm_station_metadata[_erp].csv).\n"
+      << "  --buildings <path> Building footprints file (scripts/fetch_buildings.py output,"
+         " optional).\n"
       << "  --aoa-only         Keep only stations with use_for_aoa == YES.\n"
       << "  --list-waves       Print the per-station wave table as CSV.\n"
       << "  --output <path>   Output interleaved two-channel IQ file.\n"
@@ -100,6 +103,7 @@ int main(int argc, char **argv) {
   double lat = 0.0, lon = 0.0, angle = 0.0;
   std::filesystem::path file_path;
   std::filesystem::path stations_path;
+  std::filesystem::path buildings_path;
   double radius = 1000.0; // meters
   long nrays = 4000;      // rays per wavefront
 
@@ -155,6 +159,8 @@ int main(int argc, char **argv) {
       } else if (arg == "--stations") {
         stations_path = get_readable_file(value, "--stations");
         have_stations = true;
+      } else if (arg == "--buildings") {
+        buildings_path = get_readable_file(value, "--buildings");
       } else if (arg == "--output") {
         output_path = value;
       } else if (arg == "--duration") {
@@ -249,6 +255,20 @@ int main(int argc, char **argv) {
                 << bearing_360 << '\n';
     }
     std::cout << std::defaultfloat;
+  }
+
+  // Optional building footprints (OSM). Loaded and reported here so the data is part of
+  // the simulation scene; reflection/diffraction against them is added later.
+  std::vector<Building> buildings;
+  if (!buildings_path.empty()) {
+    try {
+      buildings = load_buildings(buildings_path.string());
+    } catch (const std::runtime_error &e) {
+      std::cerr << e.what() << "\n";
+      return 1;
+    }
+    std::cout << "  buildings: " << buildings.size()
+              << " footprints loaded\n";
   }
 
   // ---------------------------------------------------------

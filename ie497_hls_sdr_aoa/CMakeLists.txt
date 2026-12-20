@@ -99,6 +99,7 @@ target_include_directories(analyze_multistation_aoa PRIVATE src hls)
 # Geographic software-in-the-loop AoA simulation (position + angle flags)
 add_executable(geographic_sil_simulation
     src/geographic_sil_simulation.cpp
+    src/buildings.cpp
     src/fm_stations.cpp
     src/rays.cpp
     src/sil_receiver.cpp

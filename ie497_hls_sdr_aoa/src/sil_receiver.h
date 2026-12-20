@@ -49,10 +49,10 @@ double default_reception_sphere_m(double wavefront_radius_m, long nrays);
 
 // The reception sphere sits at the center of the simulation sphere (the receiver's
 // position); rays passing within it count as reaching the receiver, making ray tracing
-// feasible. Indices of rays whose closest approach to the receiver is within
+// feasible. Returns the rays whose closest approach to the receiver is within
 // `reception_sphere` and that are heading toward it.
-std::vector<std::size_t> rays_hitting_sphere(const std::vector<Ray>& rays,
-                                             double reception_sphere);
+std::vector<Ray> rays_hitting_sphere(const std::vector<Ray>& rays,
+                                     double reception_sphere);
 // Throws std::invalid_argument on a bad config. Iterates over each SilFmStation, derives its
 // wavefront and rays in place, traces them, and sums the IQ at the two antennas. Produces
 // only the two-channel IQ capture; arrival reference angles are reported elsewhere before the

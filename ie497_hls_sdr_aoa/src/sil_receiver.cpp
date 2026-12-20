@@ -20,14 +20,14 @@ double default_reception_sphere_m(double wavefront_radius_m, long nrays) {
     return spacing / std::sqrt(3.0);
 }
 
-std::vector<std::size_t> rays_hitting_sphere(const std::vector<Ray>& rays,
-                                             double reception_sphere) {
-    std::vector<std::size_t> hits;
-    for (std::size_t i = 0; i < rays.size(); ++i) {
-        const Ray& r = rays[i];
+std::vector<Ray> rays_hitting_sphere(const std::vector<Ray>& rays,
+                                     double reception_sphere) {
+    std::vector<Ray> hits;
+    hits.reserve(rays.size());
+    for (const Ray& r : rays) {
         const double t = -dot(r.origin, r.direction);  // distance along the ray to closest approach
         if (t <= 0.0) continue;                        // moving away from the receiver
-        if (norm(r.origin + t * r.direction) <= reception_sphere) hits.push_back(i);
+        if (norm(r.origin + t * r.direction) <= reception_sphere) hits.push_back(r);
     }
     return hits;
 }
@@ -87,25 +87,28 @@ SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
             d_tx <= radius_m
                 ? rays_around_transmitter(station, cfg.lat, cfg.lon, nrays)
                 : rays_on_arc(station, cfg.lat, cfg.lon, radius_m, nrays);
-        const std::vector<std::size_t> hits = rays_hitting_sphere(rays, reception_sphere);
+        const std::vector<Ray> hits = rays_hitting_sphere(rays, reception_sphere);
         if (hits.empty()) {
             dropped.push_back(station.callsign + ": no rays hit the reception sphere");
             continue;
         }
 
         // Sum each hitting ray's contribution per antenna. A ray carries the station's
-        // waveform delayed by its path; the carrier phase is -2*pi*L/lambda (L = distance
-        // traveled from the launch plane to the antenna). Differences in envelope delay
-        // between rays (ns) are negligible against the audio rate, so the waveform is shared
-        // and only the complex coefficient differs per antenna. Reflections with long delays
-        // will need per-ray delayed waveforms.
+        // waveform delayed by its traveled path; the phase advances by -2*pi*L/lambda, where L
+        // is the TOTAL distance the wave has traveled from the initial wavefront (transmitter
+        // or arc) to the antenna. Common launch phase (ray.phase_rad) plus the en-route distance
+        // (ray.path_m) plus the residual in-scene distance to each antenna give each ray a
+        // genuinely distinct phase once paths diverge (multipath/reflections). Differences in
+        // envelope delay between rays (ns) are negligible against the audio rate, so the
+        // waveform is shared and only the complex coefficient differs per antenna.
         const double amp = std::sqrt(station.erp_w) / static_cast<double>(hits.size());  // placeholder until part 5
         std::complex<double> c[2] = {0.0, 0.0};
-        for (std::size_t h : hits) {
-            const Ray& ray = rays[h];
+        for (const Ray& ray : hits) {
             for (int k = 0; k < 2; ++k) {
-                const double L = dot(p[k] - ray.origin, ray.direction);
-                const double cycles = std::fmod(L / station.wavelength_m, 1.0);
+                // Residual in-scene path from the launch point to antenna k (along ray direction).
+                const double residual = dot(p[k] - ray.origin, ray.direction);
+                const double total = ray.path_m + residual;  // distance from the initial wavefront
+                const double cycles = std::fmod(total / station.wavelength_m, 1.0);
                 c[k] += std::polar(amp, ray.phase_rad - 2.0 * kPi * cycles);
             }
         }

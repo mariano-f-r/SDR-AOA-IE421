@@ -47,7 +47,9 @@ std::vector<Ray> rays_on_arc(const SilFmStation& station,
         ray.origin = tx + arc_radius * dir;  // a point on the wavefront arc
         ray.direction = dir;                 // diverges from the transmitter, into the scene
         ray.power_w = power;
-        ray.phase_rad = 0.0;
+        ray.phase_rad = 0.0;   // common launch phase for all rays of this wave (no en-route reflections)
+        // The initial simulation wavefront is the arc, so rays begin with zero simulated path.
+        // (The en-route distance before the arc is a common constant we don't model.)
         ray.path_m = 0.0;
         rays.push_back(ray);
     }
@@ -79,8 +81,8 @@ std::vector<Ray> rays_around_transmitter(const SilFmStation& station,
         ray.origin = tx;   // the transmitter itself
         ray.direction = dir;
         ray.power_w = power;
-        ray.phase_rad = 0.0;
-        ray.path_m = 0.0;
+        ray.phase_rad = 0.0;  // common launch phase for all rays of this wave
+        ray.path_m = 0.0;     // rays start at the transmitter: no distance traveled yet
         rays.push_back(ray);
     }
     return rays;

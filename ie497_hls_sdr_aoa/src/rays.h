@@ -41,8 +41,10 @@ struct Ray {
     Vec2 origin;                  // launch point (on the arc, or at the transmitter)
     Vec2 direction;               // unit vector
     double power_w = 0.0;         // pre-attenuation share: erp_w / nrays
-    double phase_rad = 0.0;       // phase at the launch point (equal for all rays of a wave)
-    double path_m = 0.0;          // distance traveled so far (phase advances 2*pi*path/lambda)
+    double phase_rad = 0.0;       // phase at the launch point -- common to all rays of a wave
+                                  // (no en-route reflections before the sim boundary)
+    double path_m = 0.0;          // distance traveled from the initial simulation wavefront (the
+                                  // transmitter or the arc); phase advances -2*pi*path/lambda
 };
 
 // Rays for a transmitter OUTSIDE the sim circle. The wavefront is the ARC tangent to the sim
