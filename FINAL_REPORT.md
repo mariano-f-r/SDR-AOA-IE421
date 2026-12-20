@@ -1,4 +1,4 @@
-# Final Project Report: SDR Angle of Arrival
+# Final Project Report: SILSIM Development and Validation Report
 
 **Repository reviewed:** `SDR-AOA-IE421`  
 **Status date:** 20 December 2026
