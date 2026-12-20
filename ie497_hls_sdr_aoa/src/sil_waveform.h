@@ -10,18 +10,62 @@
 //     acc[k][n] += c[k] * s[n]
 //
 // where c[k] encodes the summed rays' phase/amplitude at antenna k and s[n] is this vector.
+//
+// By default a synthetic two-tone FM waveform is produced (varying per station_index).  An
+// *arbitrary* waveform can instead be supplied through a SilWaveformConfig (or an explicit
+// file path), so that captures can carry real FM-like modulation loaded from a file
+// containing waveform data (complex I/Q or real audio/modulation samples).
 #pragma once
 
 #include <complex>
 #include <cstddef>
+#include <filesystem>
+#include <string>
 #include <vector>
 
 #include "fm_stations.h"
 #include "sil_receiver.h"
 
-// The station's complex-baseband waveform over the capture, length = round(duration_s * fs_hz).
-// `station_index` varies the placeholder synthetic modulation (two FM tones) so distinct
-// stations don't share an identical waveform. Replace the tone synthesis here with real
-// FM/audio waveform generation.
+// Load a waveform from a file containing waveform data.  Complex I/Q data (binary float or
+// double, interleaved real/imag, or text with two columns) is read directly; a single column
+// of real samples is treated as an audio/modulation signal and FM-modulated onto a carrier
+// by the caller.  Returns the samples and, when it can be inferred, sets `*sample_rate_hz`.
+std::vector<std::complex<float>> load_waveform_from_file(
+    const std::filesystem::path& path,
+    double* sample_rate_hz = nullptr);
+
+// Resolve which waveform file (if any) a waveform config asks for.  Empty if none.
+std::filesystem::path effective_waveform_file(const SilWaveformConfig& cfg);
+
+// The station's complex-baseband waveform over the capture, length = round(duration_s * fs).
 std::vector<std::complex<float>> synthesize_station_waveform(
-    const SilFmStation& station, const SilReceiverConfig& cfg, std::size_t station_index);
+    const SilFmStation& station, const SilReceiverConfig& rx_cfg, std::size_t station_index);
+
+std::vector<std::complex<float>> synthesize_station_waveform(
+    const SilFmStation& station, const SilReceiverConfig& rx_cfg, std::size_t station_index,
+    const SilSimulationConfig& sim_cfg);
+
+std::vector<std::complex<float>> synthesize_station_waveform(
+    const SilFmStation& station, const SilReceiverConfig& rx_cfg, std::size_t station_index,
+    const std::filesystem::path& waveform_file);
+
+std::vector<std::complex<float>> synthesize_station_waveform(
+    const SilFmStation& station, const SilReceiverConfig& rx_cfg, std::size_t station_index,
+    const std::filesystem::path& waveform_file, const SilSimulationConfig& sim_cfg);
+
+std::vector<std::complex<float>> synthesize_station_waveform(
+    const SilFmStation& station, const SilReceiverConfig& rx_cfg, std::size_t station_index,
+    const std::vector<std::complex<float>>& waveform_samples, double waveform_sample_rate_hz = 0.0,
+    const SilSimulationConfig& sim_cfg = {});
+
+// Convenience aliases for callers that expect a differently named entry point.
+std::vector<std::complex<float>> synthesize_station_waveform_from_file(
+    const SilFmStation& station, const SilReceiverConfig& rx_cfg, std::size_t station_index,
+    const std::filesystem::path& waveform_file, const SilSimulationConfig& sim_cfg = {});
+
+std::vector<std::complex<float>> synthesize_arbitrary_waveform(
+    const SilFmStation& station, const SilReceiverConfig& rx_cfg, std::size_t station_index,
+    const std::filesystem::path& waveform_file, const SilSimulationConfig& sim_cfg = {});
+
+std::vector<std::complex<float>> load_waveform(
+    const std::filesystem::path& path, double* sample_rate_hz = nullptr);
