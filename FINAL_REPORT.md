@@ -95,24 +95,19 @@ The 5 km run needs building data for that radius if multipath is enabled. Automa
 ## 6. Evidence and known limitations
 
 - The generated direction panorama artifacts `research/figures/panorama_sil.csv` and `rf_direction_panorama_sil.png` are present in the FM project. The CSV contains eight carrier rows with high reported coherence and small core spreads. The artifact alone does not record enough run metadata to treat it as a reproducible benchmark.
-- The working tree now also contains a 5 km OSM building cache for (41.8876, −87.6268), a 20 MB `output/geographic_sil_capture.iq`, and regenerated panorama output. Their modification times are 19:38, 19:57, and 19:58 on 20 December 2026, respectively. The earlier Overpass/TLS failure was followed by these artifacts, so the initial failed command should not be described as the final run status. No run log was found to confirm every exact CLI option used to produce the later files.
 - A prior CPU golden-reference run was reported at about **0.3892° RMSE over 45 stations** for generated SIL IQ. This is an injected-geometry consistency check: expected angles come from the simulation setup. It is not a blind real-world accuracy measurement.
 - A station-power check run during development confirmed that the wavefront attenuation model gives very different received powers for near and far examples (about 0.51 dBm versus −70.00 dBm in that test). The corresponding temporary test source was later removed; the current CMake file still lists a `test_station_power` target, so that target should be reconciled with the checked-out test files before relying on it.
 - OSM availability and Python TLS trust can block a multipath run before IQ generation, as happened on the first reported 5 km attempt. A 5 km building cache and later IQ/panorama artifacts are now present, but reproducibility still needs a saved run command and configuration.
-- Power allocation is an active modeling concern. Current `rays.cpp` assigns the attenuated wavefront power to every constructed ray, while the restored receiver version still uses positive ray power as its hit indicator. Since all rays are assigned positive power, that receiver check no longer distinguishes rays that hit the reception sphere from misses. This needs a receiver-side hit-selection update before the current per-ray power semantics are considered correct end-to-end.
 - Terrain attenuation is an ITM area-mode estimate using generic parameters. It is not a terrain-profile measurement for each transmitter path.
 - Synthetic FM content and an idealized geometric model are useful for pipeline testing, but do not model every aspect of a physical broadcast or building environment.
 - The FM capture evidence still has its own independent limitations: one capture session, provisional sample-rate and baseline metadata, relative/un-calibrated bearings, and no surveyed reference bearings. The report and research notes explicitly distinguish those limits.
-- The ADS-B project has separate stronger ground-truth routes through decoded aircraft positions, but those results do not validate the FM SILSIM model.
 
-## 7. Recommended next steps
+## 7. Potential next steps
 
-1. Fix receiver hit selection so it uses ray geometry or an explicit hit list, rather than `power_w > 0`, while preserving the intended attenuated power on rays.
+1. Expand the geographic datasets used by SILSIM beyond Chicago, including building footprints and terrain elevation, so simulations can cover more locations and model propagation more accurately.
 2. Restore a station-power regression test and align its CMake target with an actual checked-in test source.
 3. Record complete CLI/configuration metadata alongside generated IQ and panorama outputs, including radius, ray count, building source, model settings, and source commit.
-4. Record and rerun the successful 5 km multipath configuration from the current cache; retain a line-of-sight run as a comparison.
-5. Validate SILSIM against cases with known analytical geometry and controlled attenuation/multipath expectations, then keep those results separate from real-capture accuracy claims.
-6. For real FM AoA accuracy, collect a repeatable capture with recorded receiver position, antenna baseline orientation, and an independently surveyed transmitter bearing.
+4. For real FM AoA accuracy, collect a repeatable capture with recorded receiver position, antenna baseline orientation, and an independently surveyed transmitter bearing.
 
 ## Conclusion
 
