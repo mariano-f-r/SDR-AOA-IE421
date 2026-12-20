@@ -36,7 +36,7 @@ void print_help(const char *prog) {
       << kLonMax << "].\n"
       << "  --angle <deg>  Receiver angle relative to true north, ["
       << kAngleMin << ", " << kAngleMax << "].\n"
-      << "  --file <path>  Path to an accessible input file.\n"
+
       << "  --radius <m>   Simulation radius in meters (default 1000).\n"
       << "  --nrays <n>    Rays per wavefront, positive integer (default "
          "4000).\n"
@@ -100,10 +100,9 @@ std::filesystem::path get_readable_file(const char *arg, const char *flag) {
 
 int main(int argc, char **argv) {
   bool have_lat = false, have_lon = false, have_angle = false,
-       have_file = false, have_stations = false, aoa_only = false,
+       have_stations = false, aoa_only = false,
        list_waves = false;
   double lat = 0.0, lon = 0.0, angle = 0.0;
-  std::filesystem::path file_path;
   std::filesystem::path stations_path;
   double radius = 1000.0; // meters
   long nrays = 4000;      // rays per wavefront
@@ -147,9 +146,6 @@ int main(int argc, char **argv) {
       } else if (arg == "--angle") {
         angle = parse_required_double(value, "--angle");
         have_angle = true;
-      } else if (arg == "--file") {
-        file_path = get_readable_file(value, "--file");
-        have_file = true;
       } else if (arg == "--radius") {
         radius = parse_required_double(value, "--radius");
         if (radius <= 0.0) {
@@ -198,8 +194,8 @@ int main(int argc, char **argv) {
     }
   }
 
-  if (!have_lat || !have_lon || !have_angle || !have_file || !have_stations) {
-    std::cerr << "Error: --lat, --lon, --angle, --stations and --file are all "
+  if (!have_lat || !have_lon || !have_angle || !have_stations) {
+    std::cerr << "Error: --lat, --lon, --angle and --stations are all "
                  "required.\n";
     print_help(argv[0]);
     return 1;
@@ -221,7 +217,7 @@ int main(int argc, char **argv) {
   std::cout << "Geographic SIL simulation\n"
             << "  position: " << lat << " deg lat, " << lon << " deg lon\n"
             << "  angle   : " << angle << " deg relative to true north\n"
-            << "  file    : " << file_path << "\n"
+
             << "  radius  : " << radius << " m\n"
             << "  nrays   : " << nrays << "\n";
 
@@ -285,19 +281,22 @@ int main(int argc, char **argv) {
   // Antenna array geometry
   sil_rx_cfg.spacing_m = spacing_m;
   sil_rx_cfg.baseline_azimuth_deg = angle;
-  sil_rx_cfg.waveform_file = waveform_file;
-  sil_rx_cfg.waveform_path = waveform_file;
-  sil_rx_cfg.waveform_filename = waveform_file;
-  sil_rx_cfg.input_waveform = waveform_file;
-  sil_rx_cfg.waveform_file_path = waveform_file;
-  sil_rx_cfg.waveform_sample_rate_hz = waveform_rate;
 
-  // Reception sphere: 0 uses the Seidel & Rappaport default (distinct from the sim radius).
-  sil_rx_cfg.reception_sphere = 0.0;
+  SilSimulationConfig sil_sim_cfg;
+  sil_sim_cfg.fm_deviation_hz = 75e3;
+  sil_sim_cfg.band_margin_hz = 100e3;
+  sil_sim_cfg.reception_sphere = 0.0;
+  sil_sim_cfg.target_rms = 0.1;
+  sil_sim_cfg.waveform.waveform_file = waveform_file;
+  sil_sim_cfg.waveform.waveform_path = waveform_file;
+  sil_sim_cfg.waveform.waveform_filename = waveform_file;
+  sil_sim_cfg.waveform.input_waveform = waveform_file;
+  sil_sim_cfg.waveform.waveform_file_path = waveform_file;
+  sil_sim_cfg.waveform.waveform_sample_rate_hz = waveform_rate;
 
   try {
     const SilResult result =
-        run_sil_receiver(sil_stations, radius, nrays, sil_rx_cfg);
+        run_sil_receiver(sil_stations, radius, nrays, sil_rx_cfg, sil_sim_cfg);
 
     std::cout << "  IQ samples: " << result.rx0.size() << "\n";
 

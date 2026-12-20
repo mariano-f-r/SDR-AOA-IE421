@@ -33,13 +33,14 @@ std::vector<std::size_t> rays_hitting_sphere(const std::vector<Ray>& rays,
 }
 SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
                            double radius_m,
-                           long nrays, const SilReceiverConfig& cfg) {
-    if (!(cfg.fs_hz > 0.0) || !(cfg.duration_s > 0.0) || !(cfg.spacing_m > 0.0) || nrays <= 0) {
+                           long nrays, const SilReceiverConfig& rx_cfg,
+                           const SilSimulationConfig& sim_cfg) {
+    if (!(rx_cfg.fs_hz > 0.0) || !(rx_cfg.duration_s > 0.0) || !(rx_cfg.spacing_m > 0.0) || nrays <= 0) {
         throw std::invalid_argument("fs, duration, spacing and nrays must be positive");
     }
 
     SilResult res;
-    const std::size_t ns = static_cast<std::size_t>(std::llround(cfg.duration_s * cfg.fs_hz));
+    const std::size_t ns = static_cast<std::size_t>(std::llround(rx_cfg.duration_s * rx_cfg.fs_hz));
     if (ns == 0) throw std::invalid_argument("capture has zero samples");
     if (stations.empty()) {
         res.rx0.assign(ns, {}); res.rx1.assign(ns, {});
@@ -49,18 +50,18 @@ SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
     // The reception sphere sits at the center of the simulation sphere (the receiver's
     // position); rays passing within it count as reaching the receiver, making ray tracing
     // feasible. Its radius is the Seidel & Rappaport default unless the config overrides it.
-    const double reception_sphere = cfg.reception_sphere > 0.0
-                                        ? cfg.reception_sphere
+    const double reception_sphere = sim_cfg.reception_sphere > 0.0
+                                        ? sim_cfg.reception_sphere
                                         : default_reception_sphere_m(radius_m, nrays);
     std::cout << "  reception sphere: " << reception_sphere << " m\n";
-    if (reception_sphere < cfg.spacing_m) {
+    if (reception_sphere < rx_cfg.spacing_m) {
         std::cerr << "warning: reception sphere radius is smaller than the antenna spacing\n";
     }
 
     // Array geometry: baseline unit vector from compass azimuth (0 = north, +90 = east).
-    const double alpha = cfg.baseline_azimuth_deg * kPi / 180.0;
+    const double alpha = rx_cfg.baseline_azimuth_deg * kPi / 180.0;
     const Vec2 baseline = {std::sin(alpha), std::cos(alpha)};
-    const Vec2 p[2] = {(-0.5 * cfg.spacing_m) * baseline, (0.5 * cfg.spacing_m) * baseline};
+    const Vec2 p[2] = {(-0.5 * rx_cfg.spacing_m) * baseline, (0.5 * rx_cfg.spacing_m) * baseline};
 
     std::vector<std::complex<double>> acc0(ns), acc1(ns);
     int station_idx = 0;
@@ -71,22 +72,22 @@ SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
     // Ray trace: iterate over the stations, deriving each station's wavefront and rays in
     // place. The station is the driver, so no parallel vector / index link is needed.
     for (const SilFmStation& station : stations) {
-        const double df = station.freq_hz - cfg.center_hz;  // baseband offset
+        const double df = station.freq_hz - rx_cfg.center_hz;  // baseband offset
 
-        if (std::fabs(df) + cfg.band_margin_hz > 0.5 * cfg.fs_hz) {
+        if (std::fabs(df) + sim_cfg.band_margin_hz > 0.5 * rx_cfg.fs_hz) {
             dropped.push_back(station.callsign + ": outside the capture band (would alias)");
             continue;
         }
 
         const double d_tx =
-            haversine_distance_m(cfg.lat, cfg.lon, station.tx_lat, station.tx_lon);
+            haversine_distance_m(rx_cfg.lat, rx_cfg.lon, station.tx_lat, station.tx_lon);
         // A transmitter inside the scene has no wavefront to place at an edge: radiate it as a
         // point source over the whole circle. A transmitter outside the scene arrives as the
         // tangent-arc wavefront at the sim boundary.
         const std::vector<Ray> rays =
             d_tx <= radius_m
-                ? rays_around_transmitter(station, cfg.lat, cfg.lon, nrays)
-                : rays_on_arc(station, cfg.lat, cfg.lon, radius_m, nrays);
+                ? rays_around_transmitter(station, rx_cfg.lat, rx_cfg.lon, nrays)
+                : rays_on_arc(station, rx_cfg.lat, rx_cfg.lon, radius_m, nrays);
         const std::vector<std::size_t> hits = rays_hitting_sphere(rays, reception_sphere);
         if (hits.empty()) {
             dropped.push_back(station.callsign + ": no rays hit the reception sphere");
@@ -114,7 +115,7 @@ SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
         // sil_waveform). Phase-shared across antennas; the receiver multiplies it by each
         // antenna's coefficient c[k], so the inter-antenna phase lives in c[k], not here.
         const std::vector<std::complex<float>> waveform =
-            synthesize_station_waveform(station, cfg, static_cast<std::size_t>(station_idx));
+            synthesize_station_waveform(station, rx_cfg, static_cast<std::size_t>(station_idx), sim_cfg);
         for (std::size_t n = 0; n < ns; ++n) {
             acc0[n] += c[0] * std::complex<double>(waveform[n]);
             acc1[n] += c[1] * std::complex<double>(waveform[n]);
@@ -136,7 +137,7 @@ SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
     double sumsq = 0.0;
     for (std::size_t n = 0; n < ns; ++n) sumsq += std::norm(acc0[n]) + std::norm(acc1[n]);
     const double rms = std::sqrt(sumsq / (2.0 * static_cast<double>(ns)) / 2.0);  // per I/Q component
-    const double scale = rms > 0.0 ? cfg.target_rms / rms : 1.0;
+    const double scale = rms > 0.0 ? sim_cfg.target_rms / rms : 1.0;
     std::cout << "  output scale: " << scale << "\n";
 
     res.rx0.resize(ns);

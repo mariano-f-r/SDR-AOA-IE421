@@ -32,12 +32,11 @@ struct SilReceiverConfig {
     double duration_s = 0.1;        // capture length
     double spacing_m = 0.8318;      // antenna baseline (32.75 in)
     double baseline_azimuth_deg = 0.0;  // compass azimuth of rx0 -> rx1 (the --angle flag)
-    double fm_deviation_hz = 75e3;  // peak FM deviation
-    double band_margin_hz = 100e3;  // keep |f - center| + margin <= fs/2, else drop (would alias)
-    double reception_sphere = 0.0;  // reception sphere radius; 0 => Seidel & Rappaport default
-                                    // (distinct from the simulation radius)
-    double target_rms = 0.1;        // output scaled so total RMS (I and Q, both channels) = this
+};
 
+// Waveform-generation settings.  Grouped separately from the receiver config because they
+// describe the modulation source, not the receiver.
+struct SilWaveformConfig {
     // Optional: path to a file containing waveform data.  When non-empty, the waveform
     // generator uses it to produce an arbitrary (more FM-like) waveform instead of the
     // synthetic two-tone FM.  Several aliases are accepted for convenience.
@@ -47,6 +46,18 @@ struct SilReceiverConfig {
     std::filesystem::path input_waveform;
     std::filesystem::path waveform_file_path;
     double waveform_sample_rate_hz = 0.0;  // 0 => infer from file / use cfg.fs_hz
+};
+
+// Other floating-point settings for the simulation (not the receiver).  Grouped separately
+// from SilReceiverConfig for the same reason.
+struct SilSimulationConfig {
+    double fm_deviation_hz = 75e3;  // peak FM deviation
+    double band_margin_hz = 100e3;  // keep |f - center| + margin <= fs/2, else drop (would alias)
+    double reception_sphere = 0.0;  // reception sphere radius; 0 => Seidel & Rappaport default
+                                    // (distinct from the simulation radius)
+    double target_rms = 0.1;        // output scaled so total RMS (I and Q, both channels) = this
+
+    SilWaveformConfig waveform;     // modulation source settings
 };
 
 struct SilResult {
@@ -70,7 +81,8 @@ std::vector<std::size_t> rays_hitting_sphere(const std::vector<Ray>& rays,
 // radius (wavefront placement).
 SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
                            double radius_m,
-                           long nrays, const SilReceiverConfig& cfg);
+                           long nrays, const SilReceiverConfig& rx_cfg,
+                           const SilSimulationConfig& sim_cfg = {});
 
 // Writes interleaved float32: rx0_I, rx0_Q, rx1_I, rx1_Q, ... (GNU Radio .sink layout).
 void write_sink(const std::filesystem::path& path,
