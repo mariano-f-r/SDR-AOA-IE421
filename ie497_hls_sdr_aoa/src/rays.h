@@ -63,8 +63,8 @@ struct Wavefront {
 Wavefront make_wavefront(const SilFmStation& station,
                          double rx_lat_deg, double rx_lon_deg);
 
-// Rays from a prepared wavefront carry their attenuated received power. The
-// reception sphere is used to allocate that power across rays which hit it.
+// Every ray from a prepared wavefront carries that wavefront's attenuated
+// received power. Reception-sphere hit selection is performed by the receiver.
 std::vector<Ray> rays_on_arc(const Wavefront& wavefront,
                              double rx_lat_deg, double rx_lon_deg,
                              double sim_radius_m, long nrays,

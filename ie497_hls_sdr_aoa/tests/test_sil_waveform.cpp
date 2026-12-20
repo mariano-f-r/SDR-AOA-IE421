@@ -47,7 +47,8 @@ int main(int argc, char** argv) {
     cfg.fs_hz = fs_hz;
     cfg.duration_s = duration_s;
     cfg.center_hz = center_hz;
-    cfg.fm_deviation_hz = fm_deviation_hz;
+    SilSimulationConfig sim_cfg;
+    sim_cfg.fm_deviation_hz = fm_deviation_hz;
 
     std::printf("Testing station waveform generation:\n");
     std::printf("  Station: %.3f MHz\n", freq_hz / 1e6);
@@ -59,7 +60,7 @@ int main(int argc, char** argv) {
 
     // Test basic waveform generation
     try {
-        const auto waveform = synthesize_station_waveform(station, cfg, 0);
+        const auto waveform = synthesize_station_waveform(station, cfg, 0, sim_cfg);
         const std::size_t expected_ns = static_cast<std::size_t>(std::llround(duration_s * fs_hz));
         
         CHECK(waveform.size() == expected_ns, "waveform has correct length: %zu vs %zu", waveform.size(), expected_ns);
@@ -71,10 +72,20 @@ int main(int argc, char** argv) {
         }
         CHECK(sum_sq > 0.0, "waveform has non-zero energy: %.6e", sum_sq);
         
-        // Check that the waveform has the expected carrier frequency (by checking phase progression)
-        // The phase should advance by 2*pi*df/fs per sample
+        // Check the phase progression against the carrier plus the configured FM tones.
         const double df = freq_hz - center_hz;
-        const double expected_phase_step = 2.0 * M_PI * df / fs_hz;
+        const double fa = 400.0;
+        const double fb = 1100.0;
+        const double Aa = 0.35;
+        const double Ab = 0.15;
+        const auto expected_phase = [&](std::size_t n) {
+            const double t = static_cast<double>(n) / fs_hz;
+            const double carrier = 2.0 * M_PI * df * t;
+            const double fm = fm_deviation_hz *
+                (Aa * std::sin(2.0 * M_PI * fa * t) / fa +
+                 Ab * std::sin(2.0 * M_PI * fb * t) / fb);
+            return carrier + fm;
+        };
         
         double max_phase_err = 0.0;
         for (std::size_t n = 1; n < waveform.size(); ++n) {
@@ -84,13 +95,19 @@ int main(int argc, char** argv) {
             // Wrap to [-pi, pi]
             while (phase_diff <= -M_PI) phase_diff += 2*M_PI;
             while (phase_diff > M_PI) phase_diff -= 2*M_PI;
-            max_phase_err = std::max(max_phase_err, std::fabs(phase_diff - expected_phase_step));
+            double expected_step = expected_phase(n) - expected_phase(n - 1);
+            while (expected_step <= -M_PI) expected_step += 2 * M_PI;
+            while (expected_step > M_PI) expected_step -= 2 * M_PI;
+            double phase_err = phase_diff - expected_step;
+            while (phase_err <= -M_PI) phase_err += 2 * M_PI;
+            while (phase_err > M_PI) phase_err -= 2 * M_PI;
+            max_phase_err = std::max(max_phase_err, std::fabs(phase_err));
         }
         CHECK(max_phase_err < 0.1, "carrier phase progression accurate: err=%.6f rad", max_phase_err);
         
         // Test different station indices produce different waveforms
-        const auto waveform0 = synthesize_station_waveform(station, cfg, 0);
-        const auto waveform1 = synthesize_station_waveform(station, cfg, 1);
+        const auto waveform0 = synthesize_station_waveform(station, cfg, 0, sim_cfg);
+        const auto waveform1 = synthesize_station_waveform(station, cfg, 1, sim_cfg);
         bool identical = true;
         for (std::size_t n = 0; n < waveform0.size(); ++n) {
             if (std::abs(waveform0[n].real() - waveform1[n].real()) > 1e-6 ||

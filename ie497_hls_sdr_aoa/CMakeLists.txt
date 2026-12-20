@@ -151,6 +151,7 @@ target_link_libraries(geographic_sil_simulation PRIVATE itm)
 # Tests
 add_executable(test_sil_waveform tests/test_sil_waveform.cpp
     src/fm_stations.cpp
+    src/rays.cpp
     src/sil_receiver.cpp
     src/sil_waveform.cpp
 )
@@ -169,6 +170,14 @@ add_executable(test_golden_sil tests/test_golden_sil.cpp
 )
 target_include_directories(test_golden_sil PRIVATE src hls)
 target_link_libraries(test_golden_sil PRIVATE itm)
+
+add_executable(test_station_power
+    tests/test_station_power.cpp
+    src/fm_stations.cpp
+    src/rays.cpp
+)
+target_include_directories(test_station_power PRIVATE src)
+target_link_libraries(test_station_power PRIVATE itm)
 
 # Include directory for HLS headers
 include_directories(hls)

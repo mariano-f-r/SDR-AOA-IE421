@@ -15,27 +15,8 @@ constexpr int kItmClimateContinentalTemperate = 5;
 constexpr double kSurfaceRefractivity = 301.0;
 constexpr double kTerrainIrregularityM = 90.0; // Generic area-mode terrain assumption.
 
-void allocate_received_power(std::vector<Ray>& rays, const Wavefront& wavefront,
-                             double reception_sphere_m) {
-    if (!(reception_sphere_m > 0.0))
-        throw std::invalid_argument("reception sphere must be positive");
-    std::size_t hits = 0;
-    for (const Ray& ray : rays) {
-        const double t = -dot(ray.origin, ray.direction);
-        if (t > 0.0 && norm(ray.origin + t * ray.direction) <= reception_sphere_m)
-            ++hits;
-    }
-    if (hits == 0) return;
-
-    // The receiver sums coherent ray voltages. Dividing by hits squared makes
-    // the coherent sum represent the wavefront's total received power.
-    const double per_ray_power = wavefront.received_power_w /
-                                 (static_cast<double>(hits) * static_cast<double>(hits));
-    for (Ray& ray : rays) {
-        const double t = -dot(ray.origin, ray.direction);
-        if (t > 0.0 && norm(ray.origin + t * ray.direction) <= reception_sphere_m)
-            ray.power_w = per_ray_power;
-    }
+void allocate_received_power(std::vector<Ray>& rays, const Wavefront& wavefront) {
+    for (Ray& ray : rays) ray.power_w = wavefront.received_power_w;
 }
 }  // namespace
 
@@ -75,7 +56,7 @@ Wavefront make_wavefront(const SilFmStation& station,
 std::vector<Ray> rays_on_arc(const Wavefront& wavefront,
                              double rx_lat_deg, double rx_lon_deg,
                              double sim_radius_m, long nrays,
-                             double reception_sphere_m) {
+                             double /* reception_sphere_m */) {
     if (!(sim_radius_m > 0.0)) throw std::invalid_argument("sim radius must be positive");
     if (nrays <= 0) throw std::invalid_argument("nrays must be positive");
 
@@ -115,13 +96,13 @@ std::vector<Ray> rays_on_arc(const Wavefront& wavefront,
         ray.path_m = 0.0;
         rays.push_back(ray);
     }
-    allocate_received_power(rays, wavefront, reception_sphere_m);
+    allocate_received_power(rays, wavefront);
     return rays;
 }
 
 std::vector<Ray> rays_around_transmitter(const Wavefront& wavefront,
                                          double rx_lat_deg, double rx_lon_deg,
-                                         long nrays, double reception_sphere_m) {
+                                         long nrays, double /* reception_sphere_m */) {
     if (nrays <= 0) throw std::invalid_argument("nrays must be positive");
 
     const SilFmStation& station = wavefront.station;
@@ -148,6 +129,6 @@ std::vector<Ray> rays_around_transmitter(const Wavefront& wavefront,
         ray.path_m = 0.0;
         rays.push_back(ray);
     }
-    allocate_received_power(rays, wavefront, reception_sphere_m);
+    allocate_received_power(rays, wavefront);
     return rays;
 }
