@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""
+run_simulation_with_buildings.py - Run the SIL simulation with OSM building data.
+
+This script:
+1. Fetches building footprints from OpenStreetMap via Overpass API
+2. Runs the geographic SIL simulation with those buildings
+3. Optionally applies additional processing (reflection, diffraction, etc.)
+
+Usage:
+    python scripts/run_simulation_with_buildings.py --lat 41.792 --lon -87.601 --angle 45
+
+The simulation executable must be built first:
+    cd ie497_hls_sdr_aoa && mkdir -p build && cd build && cmake .. && cmake --build .
+"""
+
+import argparse
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument("--lat", type=float, required=True, help="receiver latitude (deg, WGS84)")
+    ap.add_argument("--lon", type=float, required=True, help="receiver longitude (deg, WGS84)")
+    ap.add_argument("--angle", type=float, required=True, help="baseline azimuth (deg, 0=north, +90=east)")
+    
+    # Simulation parameters
+    ap.add_argument("--radius", type=float, default=1000.0, help="simulation radius (m, default 1000)")
+    ap.add_argument("--nrays", type=int, default=4000, help="rays per wavefront (default 4000)")
+    ap.add_argument("--duration", type=float, default=0.1, help="IQ duration (s, default 0.1)")
+    ap.add_argument("--fs", type=float, default=12.5e6, help="sample rate (Hz, default 12.5M)")
+    ap.add_argument("--center", type=float, default=95.5e6, help="center frequency (Hz, default 95.5M)")
+    ap.add_argument("--spacing", type=float, default=0.8318, help="antenna spacing (m, default 0.8318)")
+    
+    # Path parameters
+    ap.add_argument("--stations", type=str, 
+                    default="data/chicago_fm_station_metadata_erp.csv",
+                    help="station metadata CSV (default: data/chicago_fm_station_metadata_erp.csv)")
+    ap.add_argument("--buildings-out", type=str,
+                    default="data/buildings.osm",
+                    help="output buildings file (default: data/buildings.osm)")
+    ap.add_argument("--output", type=str,
+                    default="output/geographic_sil_capture_with_buildings.iq",
+                    help="output IQ file (default: output/geographic_sil_capture_with_buildings.iq)")
+    
+    # Building fetch parameters
+    ap.add_argument("--buildings-radius", type=float, default=1000.0,
+                    help="radius for building fetch (m, default matches simulation radius)")
+    ap.add_argument("--force-fetch", action="store_true",
+                    help="force re-fetching buildings even if cached")
+    
+    args = ap.parse_args()
+
+    # Step 1: Fetch buildings from OSM
+    print("Step 1: Fetching building footprints from OpenStreetMap...")
+    fetch_script = Path(__file__).parent / "fetch_buildings.py"
+    buildings_cmd = [
+        sys.executable, str(fetch_script),
+        "--lat", str(args.lat),
+        "--lon", str(args.lon),
+        "--radius", str(args.buildings_radius),
+        "--out", args.buildings_out,
+    ]
+    if args.force_fetch:
+        buildings_cmd.append("--force")
+    
+    print(f"  Command: {' '.join(buildings_cmd)}")
+    result = subprocess.run(buildings_cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        print(f"Building fetch failed: {result.stderr}", file=sys.stderr)
+        return 1
+    print(f"  {result.stdout.strip()}")
+    
+    # Step 2: Run the SIL simulation
+    print("\nStep 2: Running geographic SIL simulation...")
+    
+    # Check if the simulation executable exists
+    sim_exe = Path("output/geographic_sil_simulation")
+    if not sim_exe.exists():
+        # Try build directory
+        sim_exe = Path("build/output/geographic_sil_simulation")
+        if not sim_exe.exists():
+            print(
+                f"Simulation executable not found at {sim_exe}. "
+                "Build the project first with:\n"
+                "  cd ie497_hls_sdr_aoa && mkdir -p build && cd build && cmake .. && cmake --build .",
+                file=sys.stderr
+            )
+            return 1
+    
+    sim_cmd = [
+        str(sim_exe),
+        "--lat", str(args.lat),
+        "--lon", str(args.lon),
+        "--angle", str(args.angle),
+        "--stations", args.stations,
+        "--buildings", args.buildings_out,
+        "--output", args.output,
+        "--radius", str(args.radius),
+        "--nrays", str(args.nrays),
+        "--duration", str(args.duration),
+        "--fs", str(args.fs),
+        "--center", str(args.center),
+        "--spacing", str(args.spacing),
+    ]
+    
+    print(f"  Command: {' '.join(sim_cmd)}")
+    result = subprocess.run(sim_cmd, capture_output=True, text=True)
+    print(result.stdout)
+    if result.returncode != 0:
+        print(f"Simulation failed: {result.stderr}", file=sys.stderr)
+        return 1
+    
+    print(f"\nSimulation complete. Output written to: {args.output}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

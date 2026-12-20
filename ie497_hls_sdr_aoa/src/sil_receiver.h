@@ -73,6 +73,10 @@ struct SilSimulationConfig {
     double reception_sphere = 0.0;  // reception sphere radius; 0 => Seidel & Rappaport default
                                     // (distinct from the simulation radius)
     double target_rms = 0.1;        // output scaled so total RMS (I and Q, both channels) = this
+    double receiver_height_m = 1.5; // receiver antenna height above ground (m)
+    double penetration_loss_db = 5.0; // penetration loss through walls (dB)
+    int max_bounces = 2;            // maximum reflection bounces per ray
+    double min_power_ratio = 0.01;  // power cutoff as ratio of parent power
 
     SilWaveformConfig waveform;     // modulation source settings
 
@@ -86,6 +90,16 @@ struct SilSimulationConfig {
         : radius_m(radius_m_), nrays(nrays_), fm_deviation_hz(fm_deviation_hz_),
           band_margin_hz(band_margin_hz_), reception_sphere(reception_sphere_),
           target_rms(target_rms_), waveform(waveform_) {}
+    SilSimulationConfig(double radius_m_, long nrays_, double fm_deviation_hz_,
+                        double band_margin_hz_, double reception_sphere_,
+                        double target_rms_, double receiver_height_m_,
+                        double penetration_loss_db_, int max_bounces_,
+                        double min_power_ratio_, const SilWaveformConfig& waveform_ = {})
+        : radius_m(radius_m_), nrays(nrays_), fm_deviation_hz(fm_deviation_hz_),
+          band_margin_hz(band_margin_hz_), reception_sphere(reception_sphere_),
+          target_rms(target_rms_), receiver_height_m(receiver_height_m_),
+          penetration_loss_db(penetration_loss_db_), max_bounces(max_bounces_),
+          min_power_ratio(min_power_ratio_), waveform(waveform_) {}
 };
 
 struct SilResult {
@@ -102,6 +116,7 @@ double default_reception_sphere_m(double wavefront_radius_m, long nrays);
 // `reception_sphere` and that are heading toward it.
 std::vector<Ray> rays_hitting_sphere(const std::vector<Ray>& rays,
                                      double reception_sphere);
+
 // Throws std::invalid_argument on a bad config. Iterates over each SilFmStation, derives its
 // wavefront and rays in place, traces them, and sums the IQ at the two antennas. Produces
 // only the two-channel IQ capture; arrival reference angles are reported elsewhere before the
