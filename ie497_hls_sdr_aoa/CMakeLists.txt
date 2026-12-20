@@ -139,6 +139,7 @@ target_include_directories(itm PUBLIC third_party/itm/include)
 
 add_executable(geographic_sil_simulation
     src/geographic_sil_simulation.cpp
+    src/buildings.cpp
     src/fm_stations.cpp
     src/rays.cpp
     src/sil_receiver.cpp
