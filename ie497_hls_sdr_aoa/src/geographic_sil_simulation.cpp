@@ -267,34 +267,11 @@ int main(int argc, char **argv) {
 
   std::cout << "\nRunning Part 3: SIL receiver simulation\n";
 
-  SilReceiverConfig sil_rx_cfg;
+  SilReceiverConfig sil_rx_cfg(lat, lon, center_hz, fs_hz, duration_s, spacing_m, angle);
 
-  // Receiver position
-  sil_rx_cfg.lat = lat;
-  sil_rx_cfg.lon = lon;
-
-  // SDR configuration
-  sil_rx_cfg.center_hz = center_hz;
-  sil_rx_cfg.fs_hz = fs_hz;
-  sil_rx_cfg.duration_s = duration_s;
-
-  // Antenna array geometry
-  sil_rx_cfg.spacing_m = spacing_m;
-  sil_rx_cfg.baseline_azimuth_deg = angle;
-
-  SilSimulationConfig sil_sim_cfg;
-  sil_sim_cfg.radius_m = radius;
-  sil_sim_cfg.nrays = nrays;
-  sil_sim_cfg.fm_deviation_hz = 75e3;
-  sil_sim_cfg.band_margin_hz = 100e3;
-  sil_sim_cfg.reception_sphere = 0.0;
-  sil_sim_cfg.target_rms = 0.1;
-  sil_sim_cfg.waveform.waveform_file = waveform_file;
-  sil_sim_cfg.waveform.waveform_path = waveform_file;
-  sil_sim_cfg.waveform.waveform_filename = waveform_file;
-  sil_sim_cfg.waveform.input_waveform = waveform_file;
-  sil_sim_cfg.waveform.waveform_file_path = waveform_file;
-  sil_sim_cfg.waveform.waveform_sample_rate_hz = waveform_rate;
+  SilSimulationConfig sil_sim_cfg(
+      radius, nrays, 75e3, 100e3, 0.0, 0.1,
+      SilWaveformConfig(waveform_file, waveform_rate));
 
   try {
     const SilResult result =

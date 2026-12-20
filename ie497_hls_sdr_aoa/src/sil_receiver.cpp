@@ -153,16 +153,6 @@ SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
 }
 
 
-SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
-                           double radius_m,
-                           long nrays, const SilReceiverConfig& rx_cfg,
-                           const SilSimulationConfig& sim_cfg) {
-    SilSimulationConfig cfg = sim_cfg;
-    cfg.radius_m = radius_m;
-    cfg.nrays = nrays;
-    return run_sil_receiver(stations, rx_cfg, cfg);
-}
-
 void write_sink(const std::filesystem::path& path,
                 const std::vector<std::complex<float>>& rx0,
                 const std::vector<std::complex<float>>& rx1) {

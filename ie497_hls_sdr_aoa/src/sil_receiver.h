@@ -32,6 +32,14 @@ struct SilReceiverConfig {
     double duration_s = 0.1;        // capture length
     double spacing_m = 0.8318;      // antenna baseline (32.75 in)
     double baseline_azimuth_deg = 0.0;  // compass azimuth of rx0 -> rx1 (the --angle flag)
+
+    SilReceiverConfig() = default;
+    SilReceiverConfig(double lat_, double lon_, double center_hz_ = 95.5e6,
+                      double fs_hz_ = 12.5e6, double duration_s_ = 0.1,
+                      double spacing_m_ = 0.8318, double baseline_azimuth_deg_ = 0.0)
+        : lat(lat_), lon(lon_), center_hz(center_hz_), fs_hz(fs_hz_),
+          duration_s(duration_s_), spacing_m(spacing_m_),
+          baseline_azimuth_deg(baseline_azimuth_deg_) {}
 };
 
 // Waveform-generation settings.  Grouped separately from the receiver config because they
@@ -46,6 +54,13 @@ struct SilWaveformConfig {
     std::filesystem::path input_waveform;
     std::filesystem::path waveform_file_path;
     double waveform_sample_rate_hz = 0.0;  // 0 => infer from file / use cfg.fs_hz
+
+    SilWaveformConfig() = default;
+    explicit SilWaveformConfig(const std::filesystem::path& file,
+                              double sample_rate_hz = 0.0)
+        : waveform_file(file), waveform_path(file), waveform_filename(file),
+          input_waveform(file), waveform_file_path(file),
+          waveform_sample_rate_hz(sample_rate_hz) {}
 };
 
 // Other floating-point settings for the simulation (not the receiver).  Grouped separately
@@ -60,6 +75,17 @@ struct SilSimulationConfig {
     double target_rms = 0.1;        // output scaled so total RMS (I and Q, both channels) = this
 
     SilWaveformConfig waveform;     // modulation source settings
+
+    SilSimulationConfig() = default;
+    SilSimulationConfig(double radius_m_, long nrays_,
+                        const SilWaveformConfig& waveform_ = {})
+        : radius_m(radius_m_), nrays(nrays_), waveform(waveform_) {}
+    SilSimulationConfig(double radius_m_, long nrays_, double fm_deviation_hz_,
+                        double band_margin_hz_, double reception_sphere_,
+                        double target_rms_, const SilWaveformConfig& waveform_ = {})
+        : radius_m(radius_m_), nrays(nrays_), fm_deviation_hz(fm_deviation_hz_),
+          band_margin_hz(band_margin_hz_), reception_sphere(reception_sphere_),
+          target_rms(target_rms_), waveform(waveform_) {}
 };
 
 struct SilResult {
@@ -85,11 +111,7 @@ SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
                            const SilReceiverConfig& rx_cfg,
                            const SilSimulationConfig& sim_cfg = {});
 
-// Legacy overload: radius and ray count passed positionally.
-SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
-                           double radius_m,
-                           long nrays, const SilReceiverConfig& rx_cfg,
-                           const SilSimulationConfig& sim_cfg = {});
+
 
 // Writes interleaved float32: rx0_I, rx0_Q, rx1_I, rx1_Q, ... (GNU Radio .sink layout).
 void write_sink(const std::filesystem::path& path,
