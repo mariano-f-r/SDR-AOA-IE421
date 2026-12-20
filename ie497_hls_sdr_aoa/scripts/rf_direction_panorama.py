@@ -167,6 +167,7 @@ def main():
                     help="spread the windows over N chunks across the WHOLE file (use the 10 GB)")
     ap.add_argument("--min-db", type=float, default=10.0, help="carrier core must be this far over floor")
     ap.add_argument("--min-msc", type=float, default=0.5, help="min magnitude-squared coherence for a core")
+    ap.add_argument("--max-carriers", type=int, default=100, help="maximum carrier cores to report/label")
     ap.add_argument("--labels", default=None, help="FCC/ERP metadata CSV for provisional callsign labels")
     ap.add_argument("--csv-out", default=None, help="write the per-carrier table here")
     ap.add_argument("--out", required=True, help="output PNG")
@@ -193,7 +194,7 @@ def main():
 
     labels = load_labels(args.labels)
     cores = find_cores(f_abs, power, msc, pdb, floor, fs, N,
-                       args.min_db, args.min_msc, 150e3, 40)
+                       args.min_db, args.min_msc, 150e3, args.max_carriers)
 
     rows = []
     for k in cores:

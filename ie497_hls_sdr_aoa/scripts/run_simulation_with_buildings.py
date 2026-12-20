@@ -55,16 +55,14 @@ def main():
                     help="force re-fetching buildings even if cached")
 
     # Multipath parameters
-    ap.add_argument("--receiver-height", type=float, default=1.5,
-                    help="receiver antenna height above ground (m, default 1.5)")
-    ap.add_argument("--default-building-height", type=float, default=10.0,
-                    help="assumed height for OSM buildings without height tag (m, default 10)")
+    ap.add_argument("--receiver-height", type=float, default=0.0,
+                    help="receiver antenna height above ground (m, default 0)")
+    ap.add_argument("--default-building-height", type=float, default=40.0,
+                    help="assumed height for OSM buildings without height tag (m, default 40)")
     ap.add_argument("--penetration-loss", type=float, default=5.0,
                     help="wall penetration loss (dB, default 5.0)")
-    ap.add_argument("--max-bounces", type=int, default=2,
-                    help="maximum reflection bounces per ray (default 2)")
-    ap.add_argument("--min-power-ratio", type=float, default=0.01,
-                    help="power cutoff as ratio of parent/initial ray power (default 0.01)")
+    ap.add_argument("--noise-floor", type=float, default=-40.0,
+                    help="ray-cutoff and receiver noise floor in dB rel signal (default -40.0)")
     ap.add_argument("--polarization", choices=["te", "tm"], default="te",
                     help="wall reflection polarization (default te)")
 
@@ -138,8 +136,7 @@ def main():
         "--receiver-height", str(args.receiver_height),
         "--default-building-height", str(args.default_building_height),
         "--penetration-loss", str(args.penetration_loss),
-        "--max-bounces", str(args.max_bounces),
-        "--min-power-ratio", str(args.min_power_ratio),
+        "--noise-floor", str(args.noise_floor),
         "--polarization", args.polarization,
     ]
     

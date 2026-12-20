@@ -1,10 +1,10 @@
 Total rows: 1000
-Trusted station count: 13
-Trusted station list: WTBC-FM, WLQI, WERV-FM, WVAZ, WYHI, WCKL, WCCQ, WBBM-FM, WLWF, WIVR, WWDV, WJDK-FM, WLKG
-High-confidence station count: 6
-High-confidence station list: WCKL, WERV-FM, WIVR, WJDK-FM, WWDV, WYHI
-Rows needing calibration: 613
+Trusted station count: 10
+Trusted station list: WBMX, WTMX, WGCI, WOJO, WCFS, WXRD, WKQX, WHRU, WCFL, WKSC
+High-confidence station count: 5
+High-confidence station list: WHRU, WKQX, WOJO, WTMX, WXRD
+Rows needing calibration: 652
 Trusted plots show all matched stations. High-confidence plot shows only stations passing stricter reliability filters.
-XSPEC-used rows: 7
-XSPEC valid theta rows: 7
-XSPEC stations: WERV-FM
+XSPEC-used rows: 53
+XSPEC valid theta rows: 53
+XSPEC stations: WHRU, WKQX, WTMX
