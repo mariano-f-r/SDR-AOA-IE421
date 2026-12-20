@@ -99,7 +99,7 @@ std::filesystem::path get_readable_file(const char *arg, const char *flag) {
 int main(int argc, char **argv) {
   bool have_lat = false, have_lon = false, have_angle = false,
        have_file = false, have_stations = false, aoa_only = false,
-       list_waves = false;
+       list_waves = false, fetch_buildings = false;
   double lat = 0.0, lon = 0.0, angle = 0.0;
   std::filesystem::path file_path;
   std::filesystem::path stations_path;

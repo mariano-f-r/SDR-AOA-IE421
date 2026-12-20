@@ -58,11 +58,12 @@ OVERPASS_ENDPOINTS = [
 ]
 
 
-def overpass_query(bbox):
-    """Return raw JSON of all building ways in the bounding box (lat0,lon0,lat1,lon1)."""
+def overpass_query(lat, lon, radius_m):
+    """Return raw JSON of all building ways within `radius_m` of (lat, lon)."""
+    # `around:` is Overpass's radial query; geometry is needed so we get footprint coords.
     query = f"""
     [out:json][timeout:60];
-    way["building"]({bbox[0]:.6f},{bbox[1]:.6f},{bbox[2]:.6f},{bbox[3]:.6f});
+    way["building"](around:{radius_m:.0f},{lat:.6f},{lon:.6f});
     out geom;
     """
     # Overpass expects the raw POST body to be the urlencoded form field `data=...`
@@ -73,7 +74,7 @@ def overpass_query(bbox):
     for url in OVERPASS_ENDPOINTS:
         req = urllib.request.Request(
             url, data=body.encode(),
-            headers={"User-Agent": "sdr-aoa-sil/1.0 (buildings fetch)",
+            headers={"User-Agent": USER_AGENT,
                      "Content-Type": "application/x-www-form-urlencoded"})
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:
@@ -117,13 +118,9 @@ def main():
         return
 
     # Bounding box padded to the radius (~0.009 deg lat = 1 km; lon scaled by cos(lat)).
-    dlat = args.radius / (math.pi / 180.0 * EARTH_RADIUS_M)
-    dlon = dlat / math.cos(math.radians(args.lat))
-    bbox = (args.lat - dlat, args.lon - dlon, args.lat + dlat, args.lon + dlon)
-
     print(f"querying Overpass for buildings within {args.radius:.0f} m of "
           f"({args.lat:.5f}, {args.lon:.5f}) ...", file=sys.stderr)
-    data = overpass_query(bbox)
+    data = overpass_query(args.lat, args.lon, args.radius)
 
     lines = ["# receiver_local_frame: origin=(lat,lon) x=east y=north meters"]
     n = 0
