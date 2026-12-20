@@ -10,53 +10,12 @@
 #include <stdexcept>
 
 #include "sil_waveform.h"
-#include "itm.h"
 
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kBoltzmann = 1.380649e-23;
 constexpr double kReferenceTemperatureK = 290.0;
-constexpr double kReceiverHeightM = 1.5;
-constexpr int kItmClimateContinentalTemperate = 5;
-constexpr double kSurfaceRefractivity = 301.0;
-constexpr double kTerrainIrregularityM = 90.0; // ITM area-mode assumption; no terrain profile available.
-
-struct PropagationLoss {
-    double free_space_db;
-    double itm_total_db;
-    double total_db;
-    double horizon_m;
-    bool beyond_horizon;
-    bool used_itm;
-};
-
-PropagationLoss propagation_loss(const SilFmStation& station, double distance_m) {
-    const double frequency_mhz = station.freq_hz / 1e6;
-    const double distance_km = std::max(distance_m, 1.0) / 1000.0;
-    const double fspl_db = 32.447783 + 20.0 * std::log10(frequency_mhz) +
-                           20.0 * std::log10(distance_km);
-    // Standard 4/3-earth radio horizon; HAAT and receiver antenna height are in metres.
-    const double horizon_m = 4120.0 * (std::sqrt(std::max(0.0, station.haat_m)) +
-                                       std::sqrt(kReceiverHeightM));
-    double itm_db = fspl_db;
-    bool used_itm = false;
-    // ITM's area mode accepts statistical terrain, not a path profile. Its supported
-    // distance range starts at 1 km; below that, free-space loss is the defined fallback.
-    if (distance_m >= 1000.0) {
-        long warnings = 0;
-        const int error = ITM_AREA_CR(std::max(0.5, station.haat_m), kReceiverHeightM,
-                                      1, 1, distance_km, kTerrainIrregularityM,
-                                      kItmClimateContinentalTemperate, kSurfaceRefractivity,
-                                      frequency_mhz, 1, 15.0, 0.005, 3, 50.0, 50.0,
-                                      &itm_db, &warnings);
-        used_itm = error == 0 && std::isfinite(itm_db) && itm_db >= 0.0;
-    }
-    if (!used_itm) itm_db = fspl_db;
-    // ITM includes free-space loss. Never count it twice; retain its excess loss only.
-    const double total_db = fspl_db + std::max(0.0, itm_db - fspl_db);
-    return {fspl_db, itm_db, total_db, horizon_m, distance_m > horizon_m, used_itm};
-}
 
 }  // namespace
 
@@ -123,17 +82,19 @@ SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
             continue;
         }
 
-        const double d_tx =
-            haversine_distance_m(cfg.lat, cfg.lon, station.tx_lat, station.tx_lon);
+        const Wavefront wavefront = make_wavefront(station, cfg.lat, cfg.lon);
         // A transmitter inside the scene has no wavefront to place at an edge: radiate it as a
         // point source over the whole circle. A transmitter outside the scene arrives as the
         // tangent-arc wavefront at the sim boundary.
         const std::vector<Ray> rays =
-            d_tx <= radius_m
-                ? rays_around_transmitter(station, cfg.lat, cfg.lon, nrays)
-                : rays_on_arc(station, cfg.lat, cfg.lon, radius_m, nrays);
-        const std::vector<std::size_t> hits = rays_hitting_sphere(rays, reception_sphere);
-        if (hits.empty()) {
+            wavefront.distance_m <= radius_m
+                ? rays_around_transmitter(wavefront, cfg.lat, cfg.lon, nrays,
+                                          reception_sphere)
+                : rays_on_arc(wavefront, cfg.lat, cfg.lon, radius_m, nrays,
+                              reception_sphere);
+        const bool has_hits = std::any_of(rays.begin(), rays.end(),
+                                         [](const Ray& ray) { return ray.power_w > 0.0; });
+        if (!has_hits) {
             dropped.push_back(station.callsign + ": no rays hit the reception sphere");
             continue;
         }
@@ -144,27 +105,21 @@ SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
         // between rays (ns) are negligible against the audio rate, so the waveform is shared
         // and only the complex coefficient differs per antenna. Reflections with long delays
         // will need per-ray delayed waveforms.
-        const PropagationLoss loss = propagation_loss(station, d_tx);
-        // Convert FCC ERP (referenced to a half-wave dipole) to equivalent isotropic
-        // radiated power before applying the Friis/ITM path loss.
-        constexpr double kErpToEirp = 1.64;
-        const double received_power_w = station.erp_w * kErpToEirp *
-                                        std::pow(10.0, -loss.total_db / 10.0);
-        // IQ samples are treated as a 50-ohm voltage representation (V = sqrt(P R)).
-        const double amp = std::sqrt(received_power_w * 50.0) /
-                           static_cast<double>(hits.size());
         std::cout << "  " << station.callsign << ": " << std::fixed << std::setprecision(1)
-                  << "range=" << d_tx / 1000.0 << " km, FSPL=" << loss.free_space_db
-                  << " dB, ITM=" << loss.total_db << " dB"
-                  << (loss.used_itm ? " (area mode)" : " (FSPL fallback)")
-                  << ", radio horizon=" << loss.horizon_m / 1000.0 << " km"
-                  << (loss.beyond_horizon ? " (beyond)" : " (LOS range)") << '\n';
+                  << "range=" << wavefront.distance_m / 1000.0 << " km, FSPL="
+                  << wavefront.free_space_loss_db << " dB, ITM=" << wavefront.itm_loss_db
+                  << " dB" << (wavefront.used_itm ? " (area mode)" : " (FSPL fallback)")
+                  << ", radio horizon=" << wavefront.radio_horizon_m / 1000.0 << " km"
+                  << (wavefront.beyond_radio_horizon ? " (beyond)" : " (LOS range)") << '\n';
         std::complex<double> c[2] = {0.0, 0.0};
-        for (std::size_t h : hits) {
-            const Ray& ray = rays[h];
+        for (const Ray& ray : rays) {
+            if (!(ray.power_w > 0.0)) continue;
+            // Power and attenuation were assigned during wavefront/ray construction;
+            // receiver synthesis uses only the per-ray received power and geometry.
+            const double amp = std::sqrt(ray.power_w * 50.0);
             for (int k = 0; k < 2; ++k) {
                 const double L = dot(p[k] - ray.origin, ray.direction);
-                const double cycles = std::fmod(L / station.wavelength_m, 1.0);
+                const double cycles = std::fmod(L / ray.wavelength_m, 1.0);
                 c[k] += std::polar(amp, ray.phase_rad - 2.0 * kPi * cycles);
             }
         }
