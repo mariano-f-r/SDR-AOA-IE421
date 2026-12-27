@@ -10,7 +10,6 @@
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kErpToEirp = 1.64;
-constexpr double kReceiverHeightM = 1.5;
 constexpr int kItmClimateContinentalTemperate = 5;
 constexpr double kSurfaceRefractivity = 301.0;
 constexpr double kTerrainIrregularityM = 90.0; // Generic area-mode terrain assumption.
@@ -21,7 +20,8 @@ void allocate_received_power(std::vector<Ray>& rays, const Wavefront& wavefront)
 }  // namespace
 
 Wavefront make_wavefront(const SilFmStation& station,
-                         double rx_lat_deg, double rx_lon_deg) {
+                         double rx_lat_deg, double rx_lon_deg,
+                         double receiver_height_m) {
     Wavefront wavefront{station};
     wavefront.distance_m = haversine_distance_m(rx_lat_deg, rx_lon_deg,
                                                  station.tx_lat, station.tx_lon);
@@ -30,13 +30,13 @@ Wavefront make_wavefront(const SilFmStation& station,
     wavefront.free_space_loss_db = 32.447783 + 20.0 * std::log10(frequency_mhz) +
                                    20.0 * std::log10(distance_km);
     wavefront.radio_horizon_m = 4120.0 *
-        (std::sqrt(std::max(0.0, station.haat_m)) + std::sqrt(kReceiverHeightM));
+        (std::sqrt(std::max(0.0, station.haat_m)) + std::sqrt(std::max(0.0, receiver_height_m)));
     wavefront.beyond_radio_horizon = wavefront.distance_m > wavefront.radio_horizon_m;
 
     wavefront.itm_loss_db = wavefront.free_space_loss_db;
     if (wavefront.distance_m >= 1000.0) {
         long warnings = 0;
-        const int error = ITM_AREA_CR(std::max(0.5, station.haat_m), kReceiverHeightM,
+        const int error = ITM_AREA_CR(std::max(0.5, station.haat_m), std::max(0.5, receiver_height_m),
                                       1, 1, distance_km, kTerrainIrregularityM,
                                       kItmClimateContinentalTemperate, kSurfaceRefractivity,
                                       frequency_mhz, 1, 15.0, 0.005, 3, 50.0, 50.0,

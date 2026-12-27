@@ -94,7 +94,8 @@ SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
             continue;
         }
 
-        const Wavefront wavefront = make_wavefront(station, rx_cfg.lat, rx_cfg.lon);
+        const Wavefront wavefront = make_wavefront(station, rx_cfg.lat, rx_cfg.lon,
+                                                   sim_cfg.receiver_height_m);
         // A transmitter inside the scene has no wavefront to place at an edge: radiate it as a
         // point source over the whole circle. A transmitter outside the scene arrives as the
         // tangent-arc wavefront at the sim boundary.
@@ -104,6 +105,16 @@ SilResult run_sil_receiver(const std::vector<SilFmStation>& stations,
                                           reception_sphere)
                 : rays_on_arc(wavefront, rx_cfg.lat, rx_cfg.lon, radius_m, nrays,
                               reception_sphere);
+        for (const Ray& ray : rays) {
+            const double t = -dot(ray.origin, ray.direction);
+            if (t <= 0.0 || norm(ray.origin + t * ray.direction) > reception_sphere ||
+                !(ray.power_w > 0.0)) continue;
+            SilResult::RayPath path;
+            path.callsign = station.callsign;
+            path.points = {ray.origin, ray.origin + t * ray.direction};
+            path.power_w = ray.power_w;
+            res.ray_paths.push_back(std::move(path));
+        }
         const bool has_hits = std::any_of(rays.begin(), rays.end(),
                                          [](const Ray& ray) { return ray.power_w > 0.0; });
         if (!has_hits) {
@@ -424,6 +435,7 @@ MultipathResult trace_rays_with_multipath(
         mr.ray.power_w = initial_ray_power;
         mr.ray.wavelength_m = wavelength;
         mr.power_W_Hz = initial_ray_power;
+        mr.path_points.push_back(r.origin);
         ray_queue.push(mr);
     }
 
@@ -595,6 +607,7 @@ MultipathResult trace_rays_with_multipath(
                 dr.bounce_count = 0;
                 dr.transmission_count = 0;
                 dr.is_diffracted = false;
+                dr.path_points = {r.origin, r.origin + t_ca * r.direction};
                 if (dr.ray.power_w > 0.0) {
                     result.rays.push_back(dr);
                     ++result.stats.rooftop_diffracted_rays;
@@ -613,6 +626,7 @@ SilResult run_sil_receiver_multipath(const std::vector<SilFmStation>& stations,
     const double radius_m = sim_cfg.radius_m;
     const long nrays = sim_cfg.nrays;
     const std::size_t ns = static_cast<std::size_t>(std::llround(rx_cfg.duration_s * rx_cfg.fs_hz));
+    SilResult res;
 
     const BuildingScene scene = build_scene(sim_cfg.buildings, sim_cfg.default_building_height_m);
     std::cout << "  multipath scene : " << scene.buildings.size() << " buildings ("
@@ -643,7 +657,8 @@ SilResult run_sil_receiver_multipath(const std::vector<SilFmStation>& stations,
             continue;
         }
 
-        const Wavefront wavefront = make_wavefront(station, rx_cfg.lat, rx_cfg.lon);
+        const Wavefront wavefront = make_wavefront(station, rx_cfg.lat, rx_cfg.lon,
+                                                   sim_cfg.receiver_height_m);
         const std::vector<Ray> rays =
             wavefront.distance_m <= radius_m
                 ? rays_around_transmitter(wavefront, rx_cfg.lat, rx_cfg.lon, nrays,
@@ -672,6 +687,10 @@ SilResult run_sil_receiver_multipath(const std::vector<SilFmStation>& stations,
                     ray_extensions::MultipathRay mr;
                     mr.ray = r;
                     mr.power_W_Hz = r.power_w;
+                    const double t = -dot(r.origin, r.direction);
+                    if (t > 0.0 && norm(r.origin + t * r.direction) <= reception_sphere) {
+                        mr.path_points = {r.origin, r.origin + t * r.direction};
+                    }
                     mp.rays.push_back(mr);
                 }
             }
@@ -684,6 +703,24 @@ SilResult run_sil_receiver_multipath(const std::vector<SilFmStation>& stations,
         if (mp.rays.empty()) {
             dropped.push_back(station.callsign + ": no rays hit the reception sphere");
             continue;
+        }
+
+        for (const auto& mr : mp.rays) {
+            const Ray& ray = mr.ray;
+            const double t = -dot(ray.origin, ray.direction);
+            if (t <= 0.0 || norm(ray.origin + t * ray.direction) > reception_sphere ||
+                !(ray.power_w > 0.0)) continue;
+            SilResult::RayPath path;
+            path.callsign = station.callsign;
+            path.points = mr.path_points;
+            if (path.points.empty()) path.points.push_back(ray.origin);
+            const Vec2 end = ray.origin + t * ray.direction;
+            if (norm(path.points.back() - end) > 0.01) path.points.push_back(end);
+            path.reflections = mr.bounce_count;
+            path.transmissions = mr.transmission_count;
+            path.diffracted = mr.is_diffracted;
+            path.power_w = ray.power_w;
+            res.ray_paths.push_back(std::move(path));
         }
 
         // Exact per-ray excess time delay via sparse baseband tapped-delay line (TDL):
@@ -827,7 +864,6 @@ SilResult run_sil_receiver_multipath(const std::vector<SilFmStation>& stations,
     const double scale = rms > 0.0 ? sim_cfg.target_rms / rms : 1.0;
     std::cout << "  output scale: " << scale << "\n";
 
-    SilResult res;
     res.rx0.resize(ns);
     res.rx1.resize(ns);
     for (std::size_t n = 0; n < ns; ++n) {

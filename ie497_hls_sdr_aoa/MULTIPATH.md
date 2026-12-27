@@ -33,7 +33,7 @@ double power_W_Hz = 0.0;     // Power spectral density for fading checks
 
 The `SilSimulationConfig` now includes:
 ```cpp
-double receiver_height_m = 1.5;      // Receiver antenna height (m)
+double receiver_height_m = 121.92;   // Receiver antenna height (400 ft)
 double penetration_loss_db = 5.0;    // Penetration loss through walls (dB)
 int max_bounces = 2;                 // Maximum reflection bounces per ray
 double min_power_ratio = 0.01;       // Power cutoff as ratio of parent power

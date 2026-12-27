@@ -26,6 +26,8 @@
 
 #include "fm_stations.h"
 
+constexpr double kDefaultReceiverHeightM = 121.92; // 400 ft
+
 // A point or horizontal vector in the local 2D frame (receiver at the origin).
 struct Vec2 {
     double x = 0.0, y = 0.0;
@@ -61,7 +63,8 @@ struct Wavefront {
 };
 
 Wavefront make_wavefront(const SilFmStation& station,
-                         double rx_lat_deg, double rx_lon_deg);
+                         double rx_lat_deg, double rx_lon_deg,
+                         double receiver_height_m = kDefaultReceiverHeightM);
 
 // Every ray from a prepared wavefront carries that wavefront's attenuated
 // received power. Reception-sphere hit selection is performed by the receiver.

@@ -9,11 +9,13 @@
 #include "fm_stations.h"
 #include "rays.h"
 #include "sil_receiver.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <fstream>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -49,6 +51,10 @@ void print_help(const char *prog) {
       << "  --no-buildings     Disable building fetch and multipathing (LOS only).\n"
       << "  --no-multipath     Alias for --no-buildings.\n"
       << "  --aoa-only         Keep only stations with use_for_aoa == YES.\n"
+      << "  --station <callsign>  Simulate/visualize one station only.\n"
+      << "  --ray-geojson <path>  Write receiver-reaching ray paths and station/receiver\n"
+         "                     locations as GeoJSON (open in QGIS or geojson.io).\n"
+      << "  --visualize-only      Trace paths and write the map without a full IQ capture.\n"
       << "  --list-waves       Print the per-station wave table as CSV.\n"
       << "  --output <path>   Output interleaved two-channel IQ file.\n"
       << "  --duration <s>    IQ capture duration (default 0.1).\n"
@@ -60,12 +66,55 @@ void print_help(const char *prog) {
       << "  --waveform-path <path>  Alias for --waveform-file.\n"
       << "  --waveform <path>       Alias for --waveform-file.\n"
       << "  --waveform-rate <hz>    Sample rate of the waveform file (default: infer).\n"
-      << "  --receiver-height <m>   Receiver antenna height above ground (default 0).\n"
+      << "  --receiver-height <m>   Receiver antenna height above ground (default 121.92 = 400 ft).\n"
       << "  --default-building-height <m> Assumed height when OSM omits height (default 40).\n"
       << "  --penetration-loss <dB> Wall penetration loss (default 5 dB).\n"
       << "  --noise-floor <dB>      Ray-cutoff & receiver noise floor relative to signal (default -40 dB).\n"
       << "  --polarization <te|tm>  Wall reflection polarization (default te).\n"
       << "  --help         Show this help.\n";
+}
+
+double local_lat(double north_m, double origin_lat) {
+  return origin_lat + north_m / 6371008.8 * 180.0 / 3.14159265358979323846;
+}
+double local_lon(double east_m, double origin_lat, double origin_lon) {
+  constexpr double kPi = 3.14159265358979323846;
+  return origin_lon + east_m / (6371008.8 * std::cos(origin_lat * kPi / 180.0)) * 180.0 / kPi;
+}
+
+void write_ray_geojson(const std::filesystem::path& path, const SilFmStation& station,
+                       double rx_lat, double rx_lon, double receiver_height_m,
+                       const std::vector<SilResult::RayPath>& paths) {
+  std::ofstream out(path);
+  if (!out) throw std::runtime_error("cannot write ray GeoJSON: " + path.string());
+  out << std::setprecision(10)
+      << "{\"type\":\"FeatureCollection\",\"features\":["
+      << "{\"type\":\"Feature\",\"properties\":{\"kind\":\"receiver\",\"height_m\":"
+      << receiver_height_m << "},\"geometry\":{\"type\":\"Point\",\"coordinates\":["
+      << rx_lon << ',' << rx_lat << "]}},"
+      << "{\"type\":\"Feature\",\"properties\":{\"kind\":\"station\",\"callsign\":\""
+      << station.callsign << "\"},\"geometry\":{\"type\":\"Point\",\"coordinates\":["
+      << station.tx_lon << ',' << station.tx_lat << "]}}";
+  for (const auto& ray : paths) {
+    if (ray.callsign != station.callsign || ray.points.size() < 2) continue;
+    const char* stroke = ray.diffracted ? "#9467bd"
+                        : ray.reflections > 0 ? "#d62728"
+                        : ray.transmissions > 0 ? "#2ca02c" : "#1f77b4";
+    out << ",{\"type\":\"Feature\",\"properties\":{\"kind\":\"ray\",\"callsign\":\""
+        << station.callsign << "\",\"reflections\":" << ray.reflections
+        << ",\"transmissions\":" << ray.transmissions
+        << ",\"diffracted\":" << (ray.diffracted ? "true" : "false")
+        << ",\"power_w\":" << ray.power_w << ",\"stroke\":\"" << stroke
+        << "\",\"stroke-width\":1,\"stroke-opacity\":0.65"
+        << "},\"geometry\":{\"type\":\"LineString\",\"coordinates\":[["
+        << station.tx_lon << ',' << station.tx_lat << ']';
+    for (const Vec2& point : ray.points) {
+      out << ",[" << local_lon(point.x, rx_lat, rx_lon) << ','
+          << local_lat(point.y, rx_lat) << ']';
+    }
+    out << "]}}";
+  }
+  out << "]}\n";
 }
 
 // Parse an arg into a double, or throw std::invalid_argument on non-numeric /
@@ -190,7 +239,10 @@ std::filesystem::path fetch_osm_buildings(const char *prog, double lat,
 int main(int argc, char **argv) {
   bool have_lat = false, have_lon = false, have_angle = false,
        have_stations = false, aoa_only = false,
-       list_waves = false, disable_multipath = false;
+       list_waves = false, disable_multipath = false, visualize_only = false,
+       have_duration = false;
+  std::string selected_station;
+  std::filesystem::path ray_geojson_path;
   double lat = 0.0, lon = 0.0, angle = 0.0;
   std::filesystem::path stations_path;
   std::filesystem::path buildings_path;
@@ -207,7 +259,7 @@ int main(int argc, char **argv) {
   double waveform_rate = 0.0;
 
   // Multipath propagation parameters
-  double receiver_height = 0.0;           // receiver antenna height (m)
+  double receiver_height = kDefaultReceiverHeightM;
   double default_building_height = 40.0;  // fallback height when OSM omits height (m)
   double penetration_loss = 5.0;          // wall penetration loss (dB)
   double noise_floor_db = -40.0;          // ray-cutoff & receiver noise floor (dB rel signal)
@@ -229,6 +281,10 @@ int main(int argc, char **argv) {
     }
     if (arg == "--no-buildings" || arg == "--no-multipath") {
       disable_multipath = true;
+      continue;
+    }
+    if (arg == "--visualize-only") {
+      visualize_only = true;
       continue;
     }
     if (i + 1 >= argc) {
@@ -263,10 +319,15 @@ int main(int argc, char **argv) {
         buildings_path = get_readable_file(value, "--buildings");
       } else if (arg == "--output") {
         output_path = value;
+      } else if (arg == "--station") {
+        selected_station = value;
+      } else if (arg == "--ray-geojson") {
+        ray_geojson_path = value;
       } else if (arg == "--duration") {
         duration_s = parse_required_double(value, "--duration");
         if (duration_s <= 0.0)
           throw std::invalid_argument("--duration must be positive");
+        have_duration = true;
       } else if (arg == "--fs") {
         fs_hz = parse_required_double(value, "--fs");
         if (fs_hz <= 0.0)
@@ -330,6 +391,11 @@ int main(int argc, char **argv) {
     print_help(argv[0]);
     return 1;
   }
+  if (visualize_only && ray_geojson_path.empty()) {
+    std::cerr << "--visualize-only requires --ray-geojson <path>\n";
+    return 1;
+  }
+  if (visualize_only && !have_duration) duration_s = 1.0 / fs_hz;
 
   // Validate the receiver position and angle.
   const bool lat_ok = std::isfinite(lat) && lat >= kLatMin && lat <= kLatMax;
@@ -363,8 +429,21 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  const std::vector<SilFmStation> sil_stations = make_sil_stations(metadata);
+  std::vector<SilFmStation> sil_stations = make_sil_stations(metadata);
+  if (!selected_station.empty()) {
+    sil_stations.erase(std::remove_if(sil_stations.begin(), sil_stations.end(),
+        [&](const SilFmStation& s) { return s.callsign != selected_station; }), sil_stations.end());
+    if (sil_stations.empty()) {
+      std::cerr << "Station not found: " << selected_station << '\n';
+      return 1;
+    }
+  }
   std::cout << "  stations: " << sil_stations.size() << " loaded\n";
+  if (!ray_geojson_path.empty() &&
+      (selected_station.empty() || sil_stations.size() != 1)) {
+    std::cerr << "--ray-geojson requires --station <callsign>\n";
+    return 1;
+  }
 
   // Ideal (clean single-LOS) arrival angle off broadside per station, for reference. The
   // SIL just produces IQ; recovering the angle is the estimator's job.
@@ -438,6 +517,15 @@ int main(int argc, char **argv) {
 
     std::cout << "  IQ samples: " << result.rx0.size() << "\n";
 
+    if (!ray_geojson_path.empty()) {
+      if (!ray_geojson_path.parent_path().empty())
+        std::filesystem::create_directories(ray_geojson_path.parent_path());
+      write_ray_geojson(ray_geojson_path, sil_stations.front(), lat, lon,
+                        receiver_height, result.ray_paths);
+      std::cout << "  traced ray map data: " << ray_geojson_path << '\n';
+    }
+    if (visualize_only) return 0;
+
     // Create output directory if necessary.
     if (!output_path.parent_path().empty()) {
       std::filesystem::create_directories(output_path.parent_path());
@@ -454,7 +542,7 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  // NOTE TO AGENTS: Please let Agastya know to read these comments:
+
   // First, get parsing of FM radio stations working. You will need to know
   // location, and the initial power these waves are broadcast with. Second, use
   // the radius of simulation to set up plane waves (an assumption) at the edge

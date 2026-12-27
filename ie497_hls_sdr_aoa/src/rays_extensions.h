@@ -42,6 +42,7 @@ constexpr double kDefaultBuildingHeightM = 40.0;
 // Multipath tracking wrapper around main's `Ray` struct.
 struct MultipathRay {
     Ray ray;
+    std::vector<Vec2> path_points; // launch point followed by each wall/corner interaction
     int bounce_count = 0;         // number of reflections so far (for bounce limit)
     int transmission_count = 0;   // number of wall transmissions so far
     double power_W_Hz = 0.0;      // power tracking mirror
@@ -230,6 +231,8 @@ inline WallInteractionResult spawn_reflection_and_transmission(
             reflected.ray.wavelength_m = incident.ray.wavelength_m;
             reflected.ray.phase_rad = incident.ray.phase_rad + std::arg(r_complex);
             reflected.ray.path_m = incident.ray.path_m + hit_dist_m;
+            reflected.path_points = incident.path_points;
+            reflected.path_points.push_back(hit_point);
             reflected.bounce_count = incident.bounce_count + 1;
             reflected.transmission_count = incident.transmission_count;
             reflected.power_W_Hz = p_refl;
@@ -247,6 +250,8 @@ inline WallInteractionResult spawn_reflection_and_transmission(
         transmitted.ray.wavelength_m = incident.ray.wavelength_m;
         transmitted.ray.phase_rad = incident.ray.phase_rad;
         transmitted.ray.path_m = incident.ray.path_m + hit_dist_m;
+        transmitted.path_points = incident.path_points;
+        transmitted.path_points.push_back(hit_point);
         transmitted.bounce_count = incident.bounce_count;
         transmitted.transmission_count = incident.transmission_count + 1;
         transmitted.power_W_Hz = p_trans;
@@ -331,6 +336,7 @@ inline std::vector<MultipathRay> spawn_corner_diffraction(const Vec2& corner,
     diffracted.ray.wavelength_m = wavelength;
     diffracted.ray.phase_rad = residual_phase;
     diffracted.ray.path_m = d1 - arc_radius;
+    diffracted.path_points = {corner, rx_pos};
     diffracted.bounce_count = 1;
     diffracted.transmission_count = 0;
     diffracted.power_W_Hz = diffracted.ray.power_w;

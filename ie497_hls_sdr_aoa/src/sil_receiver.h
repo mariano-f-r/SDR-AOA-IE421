@@ -78,7 +78,7 @@ struct SilSimulationConfig {
 
     SilWaveformConfig waveform;     // modulation source settings
 
-    double receiver_height_m = 1.5;          // receiver antenna height above ground (m)
+    double receiver_height_m = kDefaultReceiverHeightM; // 400 ft above ground
     double default_building_height_m = 40.0; // assumed height when OSM building height == 0
     double penetration_loss_db = 5.0;        // penetration loss through walls (dB)
     double noise_floor_db = -40.0;           // ray-cutoff & receiver noise floor (dB rel signal)
@@ -110,6 +110,15 @@ struct SilSimulationConfig {
 
 struct SilResult {
     std::vector<std::complex<float>> rx0, rx1;  // the IQ samples captured at each antenna
+    struct RayPath {
+        std::string callsign;
+        std::vector<Vec2> points; // receiver-local x=east, y=north
+        int reflections = 0;
+        int transmissions = 0;
+        bool diffracted = false;
+        double power_w = 0.0;
+    };
+    std::vector<RayPath> ray_paths; // populated with paths that reach the receiver
 };
 
 // Seidel & Rappaport reception-sphere radius, r = spacing / sqrt(3),
